@@ -1,0 +1,503 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private user account metadata and organization membership index.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "language": { "type": "string", "enum": ["en", "id"] },
+        "activeOrganizationId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "language", "createdAt", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Top-level tenant representing a studio or workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "defaultCurrency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "locale": { "type": "string", "enum": ["en", "id"] },
+        "website": { "type": "string", "maxLength": 200 },
+        "country": { "type": "string", "maxLength": 80 },
+        "isDemo": { "type": "boolean" },
+        "demoSeeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerId", "defaultCurrency", "locale", "isDemo", "createdAt", "updatedAt"]
+    },
+    "OrgMember": {
+      "title": "Organization Member",
+      "description": "Role-scoped membership inside an organization.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "jobTitle": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "admin", "finance_manager", "project_lead", "engineer", "qa_engineer", "researcher", "member"] },
+        "status": { "type": "string", "enum": ["active", "invited", "suspended"] },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "organizationId", "displayName", "role", "status", "isDemo", "createdAt", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Canonical client record converted from leads or created directly.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "country": { "type": "string", "maxLength": 80 },
+        "industry": { "type": "string", "maxLength": 100 },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "status": { "type": "string", "enum": ["active", "prospect", "inactive"] },
+        "sourceLeadId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "companyName", "currency", "status", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Commercial prospect moving through the international sales pipeline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "country": { "type": "string", "maxLength": 80 },
+        "stage": { "type": "string", "enum": ["new", "qualified", "discovery", "proposal_sent", "negotiation", "won", "lost"] },
+        "estimatedValueMinor": { "type": "integer" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "followUpDate": { "type": "string", "maxLength": 40 },
+        "convertedClientId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "title", "companyName", "stage", "estimatedValueMinor", "currency", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ServiceCatalogItem": {
+      "title": "Service Catalog Item",
+      "description": "Offerings and baseline pricing for proposals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "basePriceMinor": { "type": "integer" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "billingModel": { "type": "string", "enum": ["fixed", "retainer", "milestone", "hourly"] },
+        "description": { "type": "string", "maxLength": 1000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "basePriceMinor", "currency", "billingModel", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Proposal": {
+      "title": "Proposal",
+      "description": "Commercial proposal linked to a lead or client.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "leadId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "status": { "type": "string", "enum": ["draft", "sent", "accepted", "rejected", "expired"] },
+        "validUntil": { "type": "string", "maxLength": 40 },
+        "scopeSummary": { "type": "string", "maxLength": 3000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "title", "amountMinor", "currency", "status", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Client delivery or internal studio initiative.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "proposalId": { "type": "string", "maxLength": 128 },
+        "leadId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["planning", "active", "on_hold", "review", "completed", "archived"] },
+        "budgetMinor": { "type": "integer" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "progress": { "type": "integer" },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "ownerId", "status", "budgetMinor", "currency", "progress", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Trackable work item linked to a project.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["backlog", "todo", "in_progress", "review", "done"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "assigneeId": { "type": "string", "maxLength": 128 },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "projectId", "title", "status", "priority", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FinancialTransaction": {
+      "title": "Financial Transaction",
+      "description": "Append-only income, project expense, overhead, or reversing entry stored in integer minor units.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["income", "project_expense", "overhead_expense", "reversal"] },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "fxRateToBase": { "type": "number" },
+        "baseAmountMinor": { "type": "integer" },
+        "description": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "maxLength": 80 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "reversesTransactionId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["posted", "reversed"] },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "type", "amountMinor", "currency", "fxRateToBase", "baseAmountMinor", "description", "category", "date", "status", "isDemo", "createdBy", "createdAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Client billing record tied to a project and client.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 60 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "fxRateToBase": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "sent", "paid", "overdue", "void"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "invoiceNumber", "clientId", "amountMinor", "currency", "fxRateToBase", "status", "dueDate", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ProfitPolicy": {
+      "title": "Profit Policy",
+      "description": "Configurable founder profit sharing basis-point distribution.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "active": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "currency", "active", "isDemo", "createdBy", "createdAt"]
+    },
+    "Settlement": {
+      "title": "Settlement",
+      "description": "Deterministic founder profit distribution for a unique policy and period.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "policyId": { "type": "string", "maxLength": 128 },
+        "period": { "type": "string", "maxLength": 20 },
+        "netProfitMinor": { "type": "integer" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+        "status": { "type": "string", "enum": ["settled", "reversed"] },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "policyId", "period", "netProfitMinor", "currency", "status", "isDemo", "createdBy", "createdAt"]
+    },
+    "KnowledgeDocument": {
+      "title": "Knowledge Document",
+      "description": "Central SOP, ADR, technical specification, or documentation record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["sop", "adr", "spec", "coding_standard", "api_doc", "debugging", "project_doc"] },
+        "content": { "type": "string", "maxLength": 40000 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "version": { "type": "integer" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "title", "category", "content", "version", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AIProposal": {
+      "title": "AI Approval Proposal",
+      "description": "Human-reviewed proposal generated by an AI Council agent before applying consequential mutations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "agentId": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "targetModule": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "agentId", "title", "summary", "targetModule", "status", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "QABug": {
+      "title": "QA Bug Report",
+      "description": "Tracked defect linked to a project and severity level.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "status": { "type": "string", "enum": ["open", "triaged", "in_progress", "resolved", "closed"] },
+        "stepsToReproduce": { "type": "string", "maxLength": 2000 },
+        "assigneeId": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "projectId", "title", "severity", "status", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "QAPlan": {
+      "title": "QA Test Plan",
+      "description": "Structured verification plan linked to a project.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["draft", "active", "completed"] },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "projectId", "title", "status", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "World": {
+      "title": "Fictional World",
+      "description": "Isolated experimental worldbuilding environment strictly separated from business records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "description", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Team Conversation",
+      "description": "Global channel, project channel, or direct thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["global", "project", "direct"] },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "type", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "Chat Message",
+      "description": "Real-time message inside a team conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "organizationId", "senderId", "senderName", "body", "isDemo", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "Audit Log Entry",
+      "description": "Immutable trail of state changes, approvals, and governance actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "actorId", "action", "targetType", "targetId", "summary", "isDemo", "createdAt"]
+    },
+    "ResearchExperiment": {
+      "title": "AI Research Experiment",
+      "description": "Prompt version, model comparison, and evaluation record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "model": { "type": "string", "maxLength": 80 },
+        "systemInstruction": { "type": "string", "maxLength": 6000 },
+        "prompt": { "type": "string", "maxLength": 6000 },
+        "output": { "type": "string", "maxLength": 16000 },
+        "latencyMs": { "type": "integer" },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "model", "prompt", "isDemo", "createdBy", "createdAt"]
+    },
+    "LearningPath": {
+      "title": "Learning Path",
+      "description": "Structured internal engineering and AI curriculum.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "title", "category", "isDemo", "createdBy", "createdAt"]
+    },
+    "EngineeringRecord": {
+      "title": "Engineering Record",
+      "description": "Technical design record, code snippet, debugging report, or technology evaluation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "recordType": { "type": "string", "enum": ["design", "snippet", "debugging", "api", "database", "refactor", "evaluation"] },
+        "language": { "type": "string", "maxLength": 40 },
+        "content": { "type": "string", "maxLength": 20000 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "title", "recordType", "content", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "User profile and active workspace preference" },
+    "/organizations/{orgId}": { "schema": "Organization", "description": "Top-level organization tenant record" },
+    "/organizations/{orgId}/members/{userId}": { "schema": "OrgMember", "description": "Organization member directory and RBAC role assignment" },
+    "/organizations/{orgId}/clients/{clientId}": { "schema": "Client", "description": "Canonical client records" },
+    "/organizations/{orgId}/leads/{leadId}": { "schema": "Lead", "description": "CRM sales pipeline leads" },
+    "/organizations/{orgId}/services/{serviceId}": { "schema": "ServiceCatalogItem", "description": "Service catalog and baseline pricing" },
+    "/organizations/{orgId}/proposals/{proposalId}": { "schema": "Proposal", "description": "Commercial proposals" },
+    "/organizations/{orgId}/projects/{projectId}": { "schema": "Project", "description": "Studio and client projects" },
+    "/organizations/{orgId}/tasks/{taskId}": { "schema": "Task", "description": "Project tasks and Kanban work items" },
+    "/organizations/{orgId}/transactions/{transactionId}": { "schema": "FinancialTransaction", "description": "Immutable posted financial ledger entries and reversals" },
+    "/organizations/{orgId}/invoices/{invoiceId}": { "schema": "Invoice", "description": "Client invoices" },
+    "/organizations/{orgId}/profitPolicies/{policyId}": { "schema": "ProfitPolicy", "description": "Founder profit sharing policies" },
+    "/organizations/{orgId}/settlements/{settlementId}": { "schema": "Settlement", "description": "Period-locked profit settlements" },
+    "/organizations/{orgId}/knowledgeDocuments/{documentId}": { "schema": "KnowledgeDocument", "description": "Internal documentation and SOPs" },
+    "/organizations/{orgId}/aiProposals/{proposalId}": { "schema": "AIProposal", "description": "AI Council human approval proposals" },
+    "/organizations/{orgId}/qaPlans/{planId}": { "schema": "QAPlan", "description": "Project QA test plans" },
+    "/organizations/{orgId}/qaBugs/{bugId}": { "schema": "QABug", "description": "Project QA bug reports" },
+    "/organizations/{orgId}/engineeringRecords/{recordId}": { "schema": "EngineeringRecord", "description": "Software engineering lab records and snippets" },
+    "/organizations/{orgId}/experiments/{experimentId}": { "schema": "ResearchExperiment", "description": "AI research lab prompt experiments" },
+    "/organizations/{orgId}/learningPaths/{pathId}": { "schema": "LearningPath", "description": "Internal learning center paths" },
+    "/organizations/{orgId}/worlds/{worldId}": { "schema": "World", "description": "Isolated fictional world logic systems" },
+    "/organizations/{orgId}/conversations/{conversationId}": { "schema": "Conversation", "description": "Team workspace channels" },
+    "/organizations/{orgId}/conversations/{conversationId}/messages/{messageId}": { "schema": "ChatMessage", "description": "Real-time team messages" },
+    "/organizations/{orgId}/auditLogs/{logId}": { "schema": "AuditLog", "description": "Immutable audit trail" }
+  }
+}

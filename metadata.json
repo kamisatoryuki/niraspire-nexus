@@ -1,0 +1,6 @@
+{
+  "name": "Niraspire Nexus",
+  "description": "Integrated Technology Studio Operating System for Niraspire Labs — unifying business operations, CRM, projects, finance, AI Council, knowledge base, engineering, QA, AI research, learning, world logic, and team collaboration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
