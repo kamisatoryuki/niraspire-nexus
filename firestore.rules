@@ -47,6 +47,10 @@ service cloud.firestore {
       return val is string && val.size() == 3 && val.matches('^[A-Z]{3}$');
     }
 
+    function isPeriod(val) {
+      return val is string && val.matches('^\\d{4}-(0[1-9]|1[0-2])$');
+    }
+
     function isAppAdmin() {
       return isVerified() && request.auth.token.email == 'kamisato.ryuki1@gmail.com';
     }
@@ -62,6 +66,10 @@ service cloud.firestore {
       return /databases/$(database)/documents/organizations/$(orgId);
     }
 
+    function orgSubPath(orgId, sub, id) {
+      return /databases/$(database)/documents/organizations/$(orgId)/$(sub)/$(id);
+    }
+
     function isOrgMember(orgId) {
       return isSignedIn() &&
         exists(memberPath(orgId, request.auth.uid)) &&
@@ -74,6 +82,10 @@ service cloud.firestore {
 
     function hasAnyRole(orgId, roles) {
       return isOrgMember(orgId) && orgRole(orgId) in roles;
+    }
+
+    function isOrgOwner(orgId) {
+      return isVerified() && hasAnyRole(orgId, ['owner']);
     }
 
     function isOrgAdmin(orgId) {
@@ -98,6 +110,10 @@ service cloud.firestore {
 
     function isResearchWriter(orgId) {
       return isVerified() && hasAnyRole(orgId, ['owner', 'admin', 'researcher', 'engineer', 'project_lead']);
+    }
+
+    function optRefExists(orgId, sub, data, key) {
+      return !(key in data) || data[key] == '' || exists(orgSubPath(orgId, sub, data[key]));
     }
 
     // ---------------------------------------------------------
@@ -125,7 +141,7 @@ service cloud.firestore {
         isOptStr(data, 'website', 200) &&
         isOptStr(data, 'country', 80) &&
         data.isDemo is bool &&
-        (!( 'demoSeeded' in data) || data.demoSeeded is bool) &&
+        (!('demoSeeded' in data) || data.demoSeeded is bool) &&
         data.keys().hasOnly(['id', 'name', 'tagline', 'ownerId', 'defaultCurrency', 'locale', 'website', 'country', 'isDemo', 'demoSeeded', 'createdAt', 'updatedAt']);
     }
 
@@ -139,6 +155,20 @@ service cloud.firestore {
         data.status in ['active', 'invited', 'suspended'] &&
         data.isDemo is bool &&
         data.keys().hasOnly(['userId', 'organizationId', 'displayName', 'email', 'jobTitle', 'role', 'status', 'isDemo', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidInvitation(data, orgId, inviteId) {
+      return data.id == inviteId &&
+        data.organizationId == orgId &&
+        isStr(data.email, 3, 200) &&
+        isStr(data.displayName, 1, 120) &&
+        isOptStr(data, 'jobTitle', 120) &&
+        data.role in ['admin', 'finance_manager', 'project_lead', 'engineer', 'qa_engineer', 'researcher', 'member'] &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.invitedBy) &&
+        isOptStr(data, 'acceptedByUid', 128) &&
+        data.isDemo is bool &&
+        data.keys().hasOnly(['id', 'organizationId', 'email', 'displayName', 'jobTitle', 'role', 'status', 'invitedBy', 'acceptedByUid', 'isDemo', 'createdAt', 'updatedAt']);
     }
 
     function isValidClient(data, orgId, clientId) {
@@ -178,6 +208,36 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'organizationId', 'title', 'companyName', 'contactName', 'email', 'country', 'stage', 'estimatedValueMinor', 'currency', 'followUpDate', 'convertedClientId', 'ownerId', 'notes', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
     }
 
+    function isValidService(data, orgId, serviceId) {
+      return data.id == serviceId &&
+        data.organizationId == orgId &&
+        isStr(data.name, 1, 160) &&
+        isStr(data.category, 1, 80) &&
+        isSafeInt(data.basePriceMinor, 0, 9000000000000) &&
+        isCurrency(data.currency) &&
+        data.billingModel in ['fixed', 'retainer', 'milestone', 'hourly'] &&
+        isOptStr(data, 'description', 2000) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'name', 'category', 'basePriceMinor', 'currency', 'billingModel', 'description', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidProposal(data, orgId, proposalId) {
+      return data.id == proposalId &&
+        data.organizationId == orgId &&
+        isStr(data.title, 1, 160) &&
+        isOptStr(data, 'leadId', 128) &&
+        isOptStr(data, 'clientId', 128) &&
+        isSafeInt(data.amountMinor, 0, 9000000000000) &&
+        isCurrency(data.currency) &&
+        data.status in ['draft', 'sent', 'accepted', 'rejected', 'expired'] &&
+        isStr(data.validUntil, 4, 40) &&
+        isOptStr(data, 'scopeSummary', 3000) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'title', 'leadId', 'clientId', 'amountMinor', 'currency', 'status', 'validUntil', 'scopeSummary', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
     function isValidProject(data, orgId, projectId) {
       return data.id == projectId &&
         data.organizationId == orgId &&
@@ -192,9 +252,11 @@ service cloud.firestore {
         isSafeInt(data.progress, 0, 100) &&
         isOptStr(data, 'deadline', 40) &&
         isOptStr(data, 'summary', 2000) &&
+        (!('milestones' in data) || (data.milestones is list && data.milestones.size() <= 100)) &&
+        (!('revisions' in data) || (data.revisions is list && data.revisions.size() <= 100)) &&
         data.isDemo is bool &&
         isValidId(data.createdBy) &&
-        data.keys().hasOnly(['id', 'organizationId', 'name', 'clientId', 'proposalId', 'leadId', 'ownerId', 'status', 'budgetMinor', 'currency', 'progress', 'deadline', 'summary', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+        data.keys().hasOnly(['id', 'organizationId', 'name', 'clientId', 'proposalId', 'leadId', 'ownerId', 'status', 'budgetMinor', 'currency', 'progress', 'deadline', 'summary', 'milestones', 'revisions', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
     }
 
     function isValidTask(data, orgId, taskId) {
@@ -226,11 +288,18 @@ service cloud.firestore {
         isOptStr(data, 'projectId', 128) &&
         isOptStr(data, 'invoiceId', 128) &&
         isOptStr(data, 'reversesTransactionId', 128) &&
+        (!(data.type == 'reversal') || (
+          'reversesTransactionId' in data &&
+          isValidId(data.reversesTransactionId) &&
+          'reversesTransactionType' in data &&
+          data.reversesTransactionType in ['income', 'project_expense', 'overhead_expense']
+        )) &&
+        (!('reversesTransactionType' in data) || data.reversesTransactionType in ['income', 'project_expense', 'overhead_expense']) &&
         isStr(data.date, 4, 40) &&
         data.status in ['posted', 'reversed'] &&
         data.isDemo is bool &&
         isValidId(data.createdBy) &&
-        data.keys().hasOnly(['id', 'organizationId', 'type', 'amountMinor', 'currency', 'fxRateToBase', 'baseAmountMinor', 'description', 'category', 'projectId', 'invoiceId', 'reversesTransactionId', 'date', 'status', 'isDemo', 'createdBy', 'createdAt']);
+        data.keys().hasOnly(['id', 'organizationId', 'type', 'amountMinor', 'currency', 'fxRateToBase', 'baseAmountMinor', 'description', 'category', 'projectId', 'invoiceId', 'reversesTransactionId', 'reversesTransactionType', 'date', 'status', 'isDemo', 'createdBy', 'createdAt']);
     }
 
     function isValidInvoice(data, orgId, invoiceId) {
@@ -252,17 +321,189 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'organizationId', 'invoiceNumber', 'clientId', 'projectId', 'amountMinor', 'currency', 'fxRateToBase', 'status', 'dueDate', 'paidAt', 'notes', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
     }
 
+    function isValidProfitPolicy(data, orgId, policyId) {
+      return data.id == policyId &&
+        data.organizationId == orgId &&
+        isStr(data.name, 1, 120) &&
+        isCurrency(data.currency) &&
+        data.active is bool &&
+        data.allocations is list &&
+        data.allocations.size() >= 1 &&
+        data.allocations.size() <= 30 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'name', 'currency', 'active', 'allocations', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidSettlement(data, orgId, settlementId) {
+      return data.id == settlementId &&
+        data.organizationId == orgId &&
+        isValidId(data.policyId) &&
+        isPeriod(data.period) &&
+        settlementId == ('set_' + data.policyId + '_' + data.period) &&
+        isSafeInt(data.netProfitMinor, -9000000000000, 9000000000000) &&
+        isCurrency(data.currency) &&
+        data.allocations is list &&
+        data.allocations.size() >= 1 &&
+        data.allocations.size() <= 30 &&
+        data.status == 'settled' &&
+        (!('calculationSnapshot' in data) || data.calculationSnapshot is map) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'policyId', 'period', 'netProfitMinor', 'currency', 'allocations', 'status', 'calculationSnapshot', 'isDemo', 'createdBy', 'createdAt']);
+    }
+
     function isValidDoc(data, orgId, docId) {
       return data.id == docId &&
         data.organizationId == orgId &&
         isStr(data.title, 1, 200) &&
         data.category in ['sop', 'adr', 'spec', 'coding_standard', 'api_doc', 'debugging', 'project_doc'] &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 20)) &&
         isStr(data.content, 0, 40000) &&
         isOptStr(data, 'summary', 500) &&
         isSafeInt(data.version, 1, 10000) &&
+        (!('versions' in data) || (data.versions is list && data.versions.size() <= 50)) &&
         data.isDemo is bool &&
         isValidId(data.createdBy) &&
-        data.keys().hasOnly(['id', 'organizationId', 'title', 'category', 'content', 'summary', 'version', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+        data.keys().hasOnly(['id', 'organizationId', 'title', 'category', 'tags', 'content', 'summary', 'version', 'versions', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidAIConversation(data, orgId, msgId) {
+      return data.id == msgId &&
+        data.organizationId == orgId &&
+        data.agentId in ['ceo', 'pm', 'finance', 'engineer', 'designer', 'marketing', 'qa', 'support'] &&
+        isStr(data.prompt, 1, 4000) &&
+        data.contextDocTitles is list &&
+        data.contextDocTitles.size() <= 5 &&
+        data.response is map &&
+        isStr(data.model, 1, 100) &&
+        (!('usageMetadata' in data) || data.usageMetadata is map) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'agentId', 'prompt', 'contextDocTitles', 'response', 'model', 'usageMetadata', 'createdBy', 'isDemo', 'createdAt']);
+    }
+
+    function isValidAIProposal(data, orgId, proposalId) {
+      return data.id == proposalId &&
+        data.organizationId == orgId &&
+        data.agentId in ['ceo', 'pm', 'finance', 'engineer', 'designer', 'marketing', 'qa', 'support'] &&
+        isStr(data.title, 1, 200) &&
+        isStr(data.summary, 1, 4000) &&
+        data.targetModule in ['core', 'crm', 'projects', 'finance', 'ai_council', 'knowledge', 'engineering', 'qa', 'research', 'learning', 'world_logic', 'workspace'] &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isOptStr(data, 'reviewedBy', 120) &&
+        isOptStr(data, 'reviewedByUid', 128) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'agentId', 'title', 'summary', 'targetModule', 'status', 'reviewedBy', 'reviewedByUid', 'reviewedAt', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidEngineeringRecord(data, orgId, recordId) {
+      return data.id == recordId &&
+        data.organizationId == orgId &&
+        isStr(data.title, 1, 200) &&
+        data.recordType in ['design', 'snippet', 'debugging', 'api', 'database', 'refactor', 'evaluation'] &&
+        isStr(data.language, 1, 60) &&
+        isOptStr(data, 'summary', 500) &&
+        isStr(data.content, 1, 40000) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'title', 'recordType', 'language', 'summary', 'content', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidQAPlan(data, orgId, planId) {
+      return data.id == planId &&
+        data.organizationId == orgId &&
+        isValidId(data.projectId) &&
+        isStr(data.title, 1, 200) &&
+        isOptStr(data, 'description', 2000) &&
+        data.status in ['draft', 'active', 'completed'] &&
+        data.testCases is list &&
+        data.testCases.size() <= 200 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'projectId', 'title', 'description', 'status', 'testCases', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidQABug(data, orgId, bugId) {
+      return data.id == bugId &&
+        data.organizationId == orgId &&
+        isValidId(data.projectId) &&
+        isStr(data.title, 1, 200) &&
+        data.severity in ['low', 'medium', 'high', 'critical'] &&
+        data.status in ['open', 'triaged', 'in_progress', 'resolved', 'closed'] &&
+        isStr(data.stepsToReproduce, 1, 4000) &&
+        isOptStr(data, 'assigneeId', 128) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'projectId', 'title', 'severity', 'status', 'stepsToReproduce', 'assigneeId', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidExperiment(data, orgId, expId) {
+      return data.id == expId &&
+        data.organizationId == orgId &&
+        isStr(data.name, 1, 160) &&
+        isStr(data.model, 1, 80) &&
+        isOptStr(data, 'systemInstruction', 6000) &&
+        isStr(data.prompt, 1, 6000) &&
+        isOptStr(data, 'expectedOutput', 4000) &&
+        isStr(data.output, 0, 20000) &&
+        (!('exactMatch' in data) || data.exactMatch is bool) &&
+        isSafeInt(data.latencyMs, 0, 600000) &&
+        (!('inputTokens' in data) || data.inputTokens is int) &&
+        (!('outputTokens' in data) || data.outputTokens is int) &&
+        (!('totalTokens' in data) || data.totalTokens is int) &&
+        isSafeInt(data.version, 1, 100000) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'name', 'model', 'systemInstruction', 'prompt', 'expectedOutput', 'output', 'exactMatch', 'latencyMs', 'inputTokens', 'outputTokens', 'totalTokens', 'version', 'isDemo', 'createdBy', 'createdAt']);
+    }
+
+    function isValidLearningPath(data, orgId, pathId) {
+      return data.id == pathId &&
+        data.organizationId == orgId &&
+        isStr(data.title, 1, 160) &&
+        isStr(data.category, 1, 80) &&
+        isOptStr(data, 'description', 2000) &&
+        data.lessons is list &&
+        data.lessons.size() <= 100 &&
+        data.quiz is list &&
+        data.quiz.size() <= 50 &&
+        data.quizAttempts is list &&
+        data.quizAttempts.size() <= 200 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'title', 'category', 'description', 'lessons', 'quiz', 'quizAttempts', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidWorld(data, orgId, worldId) {
+      return data.id == worldId &&
+        data.organizationId == orgId &&
+        isStr(data.name, 1, 160) &&
+        isStr(data.genre, 1, 80) &&
+        isOptStr(data, 'description', 3000) &&
+        data.axioms is list &&
+        data.axioms.size() <= 100 &&
+        data.resources is list &&
+        data.resources.size() <= 100 &&
+        data.abilities is list &&
+        data.abilities.size() <= 100 &&
+        data.simulations is list &&
+        data.simulations.size() <= 100 &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'name', 'genre', 'description', 'axioms', 'resources', 'abilities', 'simulations', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidConversation(data, orgId, convId) {
+      return data.id == convId &&
+        data.organizationId == orgId &&
+        isStr(data.name, 1, 80) &&
+        data.type in ['global', 'project', 'direct'] &&
+        isOptStr(data, 'projectId', 128) &&
+        data.isDemo is bool &&
+        isValidId(data.createdBy) &&
+        data.keys().hasOnly(['id', 'organizationId', 'name', 'type', 'projectId', 'isDemo', 'createdBy', 'createdAt', 'updatedAt']);
     }
 
     function isValidMessage(data, orgId, convId, msgId) {
@@ -274,6 +515,19 @@ service cloud.firestore {
         isStr(data.body, 1, 4000) &&
         data.isDemo is bool &&
         data.keys().hasOnly(['id', 'conversationId', 'organizationId', 'senderId', 'senderName', 'body', 'isDemo', 'createdAt']);
+    }
+
+    function isValidAuditLog(data, orgId, logId) {
+      return data.id == logId &&
+        data.organizationId == orgId &&
+        data.actorId == request.auth.uid &&
+        isStr(data.actorName, 1, 120) &&
+        isStr(data.action, 1, 80) &&
+        isStr(data.targetType, 1, 80) &&
+        isStr(data.targetId, 1, 128) &&
+        isStr(data.summary, 1, 500) &&
+        data.isDemo is bool &&
+        data.keys().hasOnly(['id', 'organizationId', 'actorId', 'actorName', 'action', 'targetType', 'targetId', 'summary', 'isDemo', 'createdAt']);
     }
 
     // ---------------------------------------------------------
@@ -297,29 +551,62 @@ service cloud.firestore {
       allow update: if isOrgAdmin(orgId) && isValidId(orgId) && isValidOrg(incoming(), orgId) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if false;
 
-      // Members & RBAC
+      // Members & RBAC (protects owner from admin demotion/removal; blocks self role escalation)
       match /members/{userId} {
         allow get: if isValidId(orgId) && isValidId(userId) && (isOrgMember(orgId) || request.auth.uid == userId);
         allow list: if isOrgMember(orgId);
         allow create: if isVerified() && isValidId(orgId) && isValidId(userId) && isValidMember(incoming(), orgId, userId) && (
-          (userId == request.auth.uid && incoming().role == 'owner' && get(orgPath(orgId)).data.ownerId == request.auth.uid) ||
-          isOrgAdmin(orgId)
+          // First owner bootstrap inside atomic batch or immediately after org creation
+          (userId == request.auth.uid && incoming().role == 'owner' && incoming().status == 'active' && getAfter(orgPath(orgId)).data.ownerId == request.auth.uid) ||
+          // Org admins may add non-owner members only
+          (isOrgAdmin(orgId) && incoming().role != 'owner')
         ) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
         allow update: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(userId) && isValidMember(incoming(), orgId, userId) &&
           incoming().userId == existing().userId &&
           incoming().organizationId == existing().organizationId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (userId != request.auth.uid || incoming().role == existing().role);
-        allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(userId) && userId != request.auth.uid;
+          // Cannot change own role or status (prevents self-escalation)
+          (userId != request.auth.uid || (incoming().role == existing().role && incoming().status == existing().status)) &&
+          // Admins cannot demote, suspend, or replace the owner; only owner can assign ownership
+          (existing().role != 'owner' || isOrgOwner(orgId)) &&
+          (incoming().role != 'owner' || isOrgOwner(orgId));
+        allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(userId) &&
+          userId != request.auth.uid &&
+          existing().role != 'owner';
+      }
+
+      // Organization Invitations (admin-issued; verified invitee email can read own invite)
+      match /invitations/{inviteId} {
+        allow get: if isValidId(orgId) && isValidId(inviteId) && (isOrgAdmin(orgId) || (isVerified() && request.auth.token.email == existing().email));
+        allow list: if isOrgAdmin(orgId);
+        allow create: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(inviteId) && isValidInvitation(incoming(), orgId, inviteId) &&
+          incoming().status == 'pending' &&
+          incoming().invitedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(inviteId) && isValidInvitation(incoming(), orgId, inviteId) &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().invitedBy == existing().invitedBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status == 'pending' && (
+            (isOrgAdmin(orgId) && incoming().status == 'revoked') ||
+            (isVerified() && request.auth.token.email == existing().email && incoming().status == 'accepted' && incoming().acceptedByUid == request.auth.uid)
+          );
+        allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(inviteId);
       }
 
       // Clients
       match /clients/{clientId} {
         allow get: if isValidId(orgId) && isValidId(clientId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(clientId) && isValidClient(incoming(), orgId, clientId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-        allow update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(clientId) && isValidClient(incoming(), orgId, clientId) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow create: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(clientId) && isValidClient(incoming(), orgId, clientId) &&
+          optRefExists(orgId, 'leads', incoming(), 'sourceLeadId') &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(clientId) && isValidClient(incoming(), orgId, clientId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(clientId);
       }
 
@@ -327,8 +614,10 @@ service cloud.firestore {
       match /leads/{leadId} {
         allow get: if isValidId(orgId) && isValidId(leadId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(leadId) && isValidLead(incoming(), orgId, leadId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-        allow update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(leadId) && isValidLead(incoming(), orgId, leadId) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow create: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(leadId) && isValidLead(incoming(), orgId, leadId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(leadId) && isValidLead(incoming(), orgId, leadId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(leadId);
       }
 
@@ -336,14 +625,22 @@ service cloud.firestore {
       match /services/{serviceId} {
         allow get: if isValidId(orgId) && isValidId(serviceId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(serviceId) && incoming().organizationId == orgId;
+        allow create: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(serviceId) && isValidService(incoming(), orgId, serviceId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(serviceId) && isValidService(incoming(), orgId, serviceId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(serviceId);
       }
 
       match /proposals/{proposalId} {
         allow get: if isValidId(orgId) && isValidId(proposalId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(proposalId) && incoming().organizationId == orgId;
+        allow create: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(proposalId) && isValidProposal(incoming(), orgId, proposalId) &&
+          optRefExists(orgId, 'leads', incoming(), 'leadId') &&
+          optRefExists(orgId, 'clients', incoming(), 'clientId') &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isCRMWriter(orgId) && isValidId(orgId) && isValidId(proposalId) && isValidProposal(incoming(), orgId, proposalId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(proposalId);
       }
 
@@ -351,54 +648,84 @@ service cloud.firestore {
       match /projects/{projectId} {
         allow get: if isValidId(orgId) && isValidId(projectId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(projectId) && isValidProject(incoming(), orgId, projectId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-        allow update: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(projectId) && isValidProject(incoming(), orgId, projectId) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow create: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(projectId) && isValidProject(incoming(), orgId, projectId) &&
+          optRefExists(orgId, 'clients', incoming(), 'clientId') &&
+          optRefExists(orgId, 'proposals', incoming(), 'proposalId') &&
+          optRefExists(orgId, 'leads', incoming(), 'leadId') &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(projectId) && isValidProject(incoming(), orgId, projectId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(projectId);
       }
 
-      // Tasks
+      // Tasks (enforces same-org project reference exists)
       match /tasks/{taskId} {
         allow get: if isValidId(orgId) && isValidId(taskId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(taskId) && isValidTask(incoming(), orgId, taskId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-        allow update: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(taskId) && isValidTask(incoming(), orgId, taskId) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow create: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(taskId) && isValidTask(incoming(), orgId, taskId) &&
+          exists(orgSubPath(orgId, 'projects', incoming().projectId)) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(taskId) && isValidTask(incoming(), orgId, taskId) &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(taskId);
       }
 
-      // Financial Transactions (append-only; corrections must use reversal entries)
+      // Financial Transactions (append-only; corrections use typed reversal entries)
       match /transactions/{transactionId} {
         allow get: if isValidId(orgId) && isValidId(transactionId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(transactionId) && isValidTransaction(incoming(), orgId, transactionId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
+        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(transactionId) && isValidTransaction(incoming(), orgId, transactionId) &&
+          incoming().status == 'posted' &&
+          optRefExists(orgId, 'projects', incoming(), 'projectId') &&
+          optRefExists(orgId, 'invoices', incoming(), 'invoiceId') &&
+          optRefExists(orgId, 'transactions', incoming(), 'reversesTransactionId') &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
         allow update: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(transactionId) &&
           isValidTransaction(incoming(), orgId, transactionId) &&
+          existing().type != 'reversal' &&
           existing().status == 'posted' &&
           incoming().status == 'reversed' &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status']);
         allow delete: if false;
       }
 
-      // Invoices
+      // Invoices (enforces same-org client & optional project exist; prevents reopening paid/void invoices)
       match /invoices/{invoiceId} {
         allow get: if isValidId(orgId) && isValidId(invoiceId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(invoiceId) && isValidInvoice(incoming(), orgId, invoiceId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-        allow update: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(invoiceId) && isValidInvoice(incoming(), orgId, invoiceId) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(invoiceId) && isValidInvoice(incoming(), orgId, invoiceId) &&
+          exists(orgSubPath(orgId, 'clients', incoming().clientId)) &&
+          optRefExists(orgId, 'projects', incoming(), 'projectId') &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(invoiceId) && isValidInvoice(incoming(), orgId, invoiceId) &&
+          existing().status != 'paid' && existing().status != 'void' &&
+          incoming().amountMinor == existing().amountMinor &&
+          incoming().currency == existing().currency &&
+          incoming().clientId == existing().clientId &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if false;
       }
 
-      // Profit Policies & Settlements
+      // Profit Policies & Immutable Period-Deterministic Settlements
       match /profitPolicies/{policyId} {
         allow get: if isValidId(orgId) && isValidId(policyId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(policyId) && incoming().organizationId == orgId;
+        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(policyId) && isValidProfitPolicy(incoming(), orgId, policyId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(policyId) && isValidProfitPolicy(incoming(), orgId, policyId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if false;
       }
 
       match /settlements/{settlementId} {
         allow get: if isValidId(orgId) && isValidId(settlementId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(settlementId) && incoming().organizationId == orgId && incoming().createdBy == request.auth.uid;
+        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(settlementId) &&
+          isValidSettlement(incoming(), orgId, settlementId) &&
+          exists(orgSubPath(orgId, 'profitPolicies', incoming().policyId)) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time;
         allow update, delete: if false;
       }
 
@@ -406,17 +733,40 @@ service cloud.firestore {
       match /knowledgeDocuments/{documentId} {
         allow get: if isValidId(orgId) && isValidId(documentId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(documentId) && isValidDoc(incoming(), orgId, documentId) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-        allow update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(documentId) && isValidDoc(incoming(), orgId, documentId) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(documentId) && isValidDoc(incoming(), orgId, documentId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(documentId) && isValidDoc(incoming(), orgId, documentId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(documentId);
       }
 
-      // AI Governance Proposals
+      // AI Conversation History (append-only)
+      match /aiConversations/{msgId} {
+        allow get: if isValidId(orgId) && isValidId(msgId) && isOrgMember(orgId);
+        allow list: if isOrgMember(orgId);
+        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(msgId) &&
+          isValidAIConversation(incoming(), orgId, msgId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // AI Governance Proposals (proposal content immutable during approval/rejection!)
       match /aiProposals/{proposalId} {
         allow get: if isValidId(orgId) && isValidId(proposalId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(proposalId) && incoming().organizationId == orgId && incoming().status == 'pending' && incoming().createdBy == request.auth.uid;
-        allow update: if isVerified() && hasAnyRole(orgId, ['owner', 'admin', 'project_lead']) && isValidId(orgId) && isValidId(proposalId) && incoming().organizationId == orgId && existing().status == 'pending' && incoming().status in ['approved', 'rejected'];
+        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(proposalId) &&
+          isValidAIProposal(incoming(), orgId, proposalId) &&
+          incoming().status == 'pending' &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && hasAnyRole(orgId, ['owner', 'admin', 'project_lead']) &&
+          isValidId(orgId) && isValidId(proposalId) &&
+          isValidAIProposal(incoming(), orgId, proposalId) &&
+          existing().status == 'pending' &&
+          incoming().status in ['approved', 'rejected'] &&
+          incoming().reviewedByUid == request.auth.uid &&
+          incoming().reviewedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedByUid', 'reviewedAt', 'updatedAt']);
         allow delete: if false;
       }
 
@@ -424,14 +774,24 @@ service cloud.firestore {
       match /qaPlans/{planId} {
         allow get: if isValidId(orgId) && isValidId(planId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isQAWriter(orgId) && isValidId(orgId) && isValidId(planId) && incoming().organizationId == orgId;
+        allow create: if isQAWriter(orgId) && isValidId(orgId) && isValidId(planId) && isValidQAPlan(incoming(), orgId, planId) &&
+          exists(orgSubPath(orgId, 'projects', incoming().projectId)) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isQAWriter(orgId) && isValidId(orgId) && isValidId(planId) && isValidQAPlan(incoming(), orgId, planId) &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(planId);
       }
 
       match /qaBugs/{bugId} {
         allow get: if isValidId(orgId) && isValidId(bugId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isQAWriter(orgId) && isValidId(orgId) && isValidId(bugId) && incoming().organizationId == orgId;
+        allow create: if isQAWriter(orgId) && isValidId(orgId) && isValidId(bugId) && isValidQABug(incoming(), orgId, bugId) &&
+          exists(orgSubPath(orgId, 'projects', incoming().projectId)) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isQAWriter(orgId) && isValidId(orgId) && isValidId(bugId) && isValidQABug(incoming(), orgId, bugId) &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(bugId);
       }
 
@@ -439,7 +799,10 @@ service cloud.firestore {
       match /engineeringRecords/{recordId} {
         allow get: if isValidId(orgId) && isValidId(recordId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(recordId) && incoming().organizationId == orgId;
+        allow create: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(recordId) && isValidEngineeringRecord(incoming(), orgId, recordId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isProjectWriter(orgId) && isValidId(orgId) && isValidId(recordId) && isValidEngineeringRecord(incoming(), orgId, recordId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(recordId);
       }
 
@@ -447,15 +810,19 @@ service cloud.firestore {
       match /experiments/{experimentId} {
         allow get: if isValidId(orgId) && isValidId(experimentId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isResearchWriter(orgId) && isValidId(orgId) && isValidId(experimentId) && incoming().organizationId == orgId;
-        allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(experimentId);
+        allow create: if isResearchWriter(orgId) && isValidId(orgId) && isValidId(experimentId) && isValidExperiment(incoming(), orgId, experimentId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
+        allow update, delete: if false;
       }
 
       // Learning Center
       match /learningPaths/{pathId} {
         allow get: if isValidId(orgId) && isValidId(pathId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(pathId) && incoming().organizationId == orgId;
+        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(pathId) && isValidLearningPath(incoming(), orgId, pathId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(pathId) && isValidLearningPath(incoming(), orgId, pathId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(pathId);
       }
 
@@ -463,30 +830,52 @@ service cloud.firestore {
       match /worlds/{worldId} {
         allow get: if isValidId(orgId) && isValidId(worldId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(worldId) && incoming().organizationId == orgId;
+        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(worldId) && isValidWorld(incoming(), orgId, worldId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(worldId) && isValidWorld(incoming(), orgId, worldId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(worldId);
       }
 
-      // Team Workspace Conversations & Messages
+      // Team Workspace Conversations & Messages (messages require existing parent conversation)
       match /conversations/{conversationId} {
         allow get: if isValidId(orgId) && isValidId(conversationId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create, update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(conversationId) && incoming().organizationId == orgId;
+        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(conversationId) && isValidConversation(incoming(), orgId, conversationId) &&
+          incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(conversationId) && isValidConversation(incoming(), orgId, conversationId) &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(conversationId);
 
         match /messages/{messageId} {
           allow get: if isValidId(orgId) && isValidId(conversationId) && isValidId(messageId) && isOrgMember(orgId);
           allow list: if isOrgMember(orgId);
-          allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(conversationId) && isValidId(messageId) && isValidMessage(incoming(), orgId, conversationId, messageId) && incoming().createdAt == request.time;
+          allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(conversationId) && isValidId(messageId) &&
+            exists(orgSubPath(orgId, 'conversations', conversationId)) &&
+            isValidMessage(incoming(), orgId, conversationId, messageId) &&
+            incoming().createdAt == request.time;
           allow update, delete: if false;
         }
       }
 
-      // Immutable Audit Logs
+      // Notifications (read flag update only)
+      match /notifications/{notificationId} {
+        allow get: if isValidId(orgId) && isValidId(notificationId) && isOrgMember(orgId);
+        allow list: if isOrgMember(orgId);
+        allow create: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(notificationId) && incoming().organizationId == orgId;
+        allow update: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(notificationId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']) &&
+          incoming().updatedAt == request.time;
+        allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(notificationId);
+      }
+
+      // Immutable Audit Logs (client-side Starter Tier constraint: verified org member creates own actorId entry; immutable thereafter)
       match /auditLogs/{logId} {
         allow get: if isValidId(orgId) && isValidId(logId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(logId) && incoming().organizationId == orgId && incoming().actorId == request.auth.uid;
+        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(logId) &&
+          isValidAuditLog(incoming(), orgId, logId) &&
+          incoming().createdAt == request.time;
         allow update, delete: if false;
       }
     }

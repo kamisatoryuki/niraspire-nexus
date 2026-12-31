@@ -4,7 +4,7 @@ import { useNexus } from '../context/NexusContext';
 import { Button, PageHeader, StatusText, Surface } from '../components/ui';
 
 export function LearningCenterModule() {
-  const { t, state, toggleLessonComplete, recordQuizAttempt, pushToast } = useNexus();
+  const { mode, t, state, getAuthHeaders, toggleLessonComplete, recordQuizAttempt, pushToast } = useNexus();
   const [selectedId, setSelectedId] = useState(state.learningPaths[0]?.id || '');
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [exerciseLoading, setExerciseLoading] = useState(false);
@@ -28,10 +28,19 @@ export function LearningCenterModule() {
     setExerciseLoading(true);
     setExerciseText('');
     try {
+      if (mode !== 'cloud') {
+        pushToast('Protected AI endpoints require signing in with a verified Firebase account.', 'error');
+        return;
+      }
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/ai/utility', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: 'learning_exercise', input: `${active.title} (${active.category}): ${active.description}` }),
+        headers,
+        body: JSON.stringify({
+          organizationId: state.organization.id,
+          task: 'learning_exercise',
+          input: `${active.title} (${active.category}): ${active.description}`,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {

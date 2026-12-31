@@ -5,7 +5,7 @@ import { executeSandboxQuery } from '../lib/nl2sql';
 import { Button, Input, PageHeader, Select, StatusText, Surface, TabBar, Textarea } from '../components/ui';
 
 export function ResearchLabModule() {
-  const { t, state, addExperiment, pushToast } = useNexus();
+  const { mode, t, state, getAuthHeaders, addExperiment, pushToast } = useNexus();
   const [tab, setTab] = useState<'playground' | 'nl2sql' | 'experiments'>('playground');
 
   // Prompt Playground
@@ -33,10 +33,22 @@ export function ResearchLabModule() {
     setRunning(true);
     setRunError('');
     try {
+      if (mode !== 'cloud') {
+        const msg = 'Protected AI endpoints require signing in with a verified Firebase account.';
+        setRunError(msg);
+        pushToast(msg, 'error');
+        return;
+      }
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/ai/experiment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemInstruction: sysInst, prompt, model }),
+        headers,
+        body: JSON.stringify({
+          organizationId: state.organization.id,
+          systemInstruction: sysInst,
+          prompt,
+          model,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {

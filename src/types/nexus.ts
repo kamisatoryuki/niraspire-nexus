@@ -54,6 +54,21 @@ export interface OrgMember {
   updatedAt: string;
 }
 
+export interface OrgInvitation {
+  id: string;
+  organizationId: string;
+  email: string;
+  displayName: string;
+  jobTitle: string;
+  role: Role;
+  status: 'pending' | 'accepted' | 'revoked';
+  invitedBy: string;
+  acceptedByUid?: string;
+  isDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -241,6 +256,7 @@ export interface FinancialTransaction {
   projectId?: string;
   invoiceId?: string;
   reversesTransactionId?: string;
+  reversesTransactionType?: 'income' | 'project_expense' | 'overhead_expense';
   date: string;
   status: 'posted' | 'reversed';
   isDemo: boolean;
@@ -301,6 +317,15 @@ export interface Settlement {
   currency: CurrencyCode;
   allocations: SettlementAllocationResult[];
   status: 'settled' | 'reversed';
+  calculationSnapshot?: {
+    totalIncomeMinor: number;
+    projectExpenseMinor: number;
+    overheadExpenseMinor: number;
+    grossProfitMinor: number;
+    netProfitMinor: number;
+    transactionCount: number;
+    policyName: string;
+  };
   isDemo: boolean;
   createdBy: string;
   createdAt: string;
@@ -346,6 +371,7 @@ export interface AIStructuredResponse {
 
 export interface AIMessageRecord {
   id: string;
+  organizationId?: string;
   agentId: AIAgentId;
   prompt: string;
   contextDocTitles: string[];
@@ -356,6 +382,8 @@ export interface AIMessageRecord {
     outputTokens?: number;
     totalTokens?: number;
   };
+  createdBy?: string;
+  isDemo?: boolean;
   createdAt: string;
 }
 
@@ -368,6 +396,8 @@ export interface AIProposal {
   targetModule: ModuleId;
   status: 'pending' | 'approved' | 'rejected';
   reviewedBy?: string;
+  reviewedByUid?: string;
+  reviewedAt?: string;
   isDemo: boolean;
   createdBy: string;
   createdAt: string;
@@ -617,6 +647,7 @@ export interface ChatMessage {
   senderName: string;
   body: string;
   attachmentName?: string;
+  deliveryStatus?: 'sending' | 'persisted' | 'failed';
   isDemo: boolean;
   createdAt: string;
 }
@@ -624,6 +655,7 @@ export interface ChatMessage {
 export interface NexusAppState {
   organization: Organization;
   members: OrgMember[];
+  invitations: OrgInvitation[];
   clients: Client[];
   leads: Lead[];
   services: ServiceCatalogItem[];

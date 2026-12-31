@@ -5,7 +5,7 @@ import type { EngineeringRecordType } from '../types/nexus';
 import { Button, Input, Modal, PageHeader, Select, Surface, Textarea } from '../components/ui';
 
 export function EngineeringLabModule() {
-  const { t, state, addEngineeringRecord, pushToast } = useNexus();
+  const { mode, t, state, getAuthHeaders, addEngineeringRecord, pushToast } = useNexus();
   const [selectedId, setSelectedId] = useState(state.engineeringRecords[0]?.id || '');
   const [createOpen, setCreateOpen] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -26,10 +26,18 @@ export function EngineeringLabModule() {
     setAnalysisError('');
     setAnalysisOutput('');
     try {
+      if (mode !== 'cloud') {
+        const msg = 'Protected AI endpoints require signing in with a verified Firebase account.';
+        setAnalysisError(msg);
+        pushToast(msg, 'error');
+        return;
+      }
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/ai/utility', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
+          organizationId: state.organization.id,
           task: 'code_review',
           input: `Record Type: ${active.recordType}\nLanguage: ${active.language}\nTitle: ${active.title}\n\n${active.content}`,
         }),

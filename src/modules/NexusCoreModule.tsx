@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Plus } from 'lucide-react';
 import { useNexus } from '../context/NexusContext';
-import { computeFinancialSummary, formatMoney } from '../lib/finance';
+import { computeFinancialSummary, filterTransactionsByPeriod, formatMoney, listAvailablePeriods } from '../lib/finance';
 import { formatLocaleDate } from '../lib/i18n';
 import { ROLE_LABELS } from '../lib/permissions';
 import type { Role } from '../types/nexus';
@@ -19,6 +19,7 @@ export function NexusCoreModule() {
     setActiveModule,
     updateOrganization,
     addMember,
+    revokeInvitation,
     updateMemberRole,
     seedDemoToCloud,
   } = useNexus();
@@ -34,8 +35,18 @@ export function NexusCoreModule() {
   const [orgTagline, setOrgTagline] = useState(state.organization.tagline);
   const [orgCountry, setOrgCountry] = useState(state.organization.country || 'Indonesia');
 
-  const financeSummary = computeFinancialSummary(state.transactions);
+  const availablePeriods = listAvailablePeriods(state.transactions);
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(availablePeriods[0] || 'all');
+  const activePeriod = selectedPeriod !== 'all' && availablePeriods.includes(selectedPeriod)
+    ? selectedPeriod
+    : availablePeriods[0] || 'all';
+  const filteredTransactions =
+    selectedPeriod === 'all' || availablePeriods.length === 0
+      ? state.transactions
+      : filterTransactionsByPeriod(state.transactions, activePeriod);
+  const financeSummary = computeFinancialSummary(filteredTransactions, state.transactions);
   const baseCur = state.organization.defaultCurrency;
+  const periodLabel = selectedPeriod === 'all' || availablePeriods.length === 0 ? 'All time' : activePeriod;
 
   const activeProjectsCount = state.projects.filter((p) => p.status === 'active' || p.status === 'review').length;
   const activeLeadsCount = state.leads.filter((l) => l.stage !== 'won' && l.stage !== 'lost').length;
@@ -111,20 +122,39 @@ export function NexusCoreModule() {
 
       {tab === 'overview' && (
         <div className="space-y-6">
+          {/* Reporting Period Selector */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-[#64748B]">
+              Financial metrics scoped to:{' '}
+              <span className="font-mono font-medium text-[#0F172A]">{periodLabel}</span>
+            </p>
+            <select
+              aria-label="Reporting period"
+              value={selectedPeriod === 'all' ? 'all' : activePeriod}
+              onChange={(e) => setSelectedPeriod(e.target.value)}
+              className="text-xs border border-[#CBD5E1] rounded-md px-2.5 py-1.5 bg-white text-[#0F172A]"
+            >
+              {availablePeriods.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+              <option value="all">All recorded periods</option>
+            </select>
+          </div>
+
           {/* Row 1: Financial Metrics */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <MetricTile
-              label={t.dashboard.monthlyRevenue}
+              label={selectedPeriod === 'all' ? 'Total Income (All Time)' : `${t.finance.income} (${activePeriod})`}
               value={formatMoney(financeSummary.totalIncomeMinor, baseCur, language, true)}
               sublabel={`${baseCur} · ${state.organization.isDemo ? t.common.demoRecord : t.common.liveRecord}`}
             />
             <MetricTile
-              label={t.dashboard.monthlyExpenses}
+              label={selectedPeriod === 'all' ? 'Total Expenses (All Time)' : `Expenses (${activePeriod})`}
               value={formatMoney(totalExpenses, baseCur, language, true)}
               sublabel={`${t.finance.projectExpense} + ${t.finance.overheadExpense}`}
             />
             <MetricTile
-              label={t.dashboard.netProfit}
+              label={selectedPeriod === 'all' ? 'Net Profit (All Time)' : `${t.dashboard.netProfit} (${activePeriod})`}
               value={formatMoney(financeSummary.netProfitMinor, baseCur, language, true)}
               tone={financeSummary.netProfitMinor >= 0 ? 'positive' : 'danger'}
               sublabel={t.finance.grossProfit + ': ' + formatMoney(financeSummary.grossProfitMinor, baseCur, language, true)}
@@ -308,6 +338,48 @@ export function NexusCoreModule() {
               </tbody>
             </table>
           </div>
+
+          {state.invitations.length > 0 && (
+            <div className="mt-6 pt-5 border-t border-[#E2E8F0]">
+              <h3 className="text-xs font-semibold text-[#334155] mb-3">Pending & Historical Invitations</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#E2E8F0] text-[#64748B]">
+                      <th className="py-2 pr-4">Email</th>
+                      <th className="py-2 pr-4">Name</th>
+                      <th className="py-2 pr-4">{t.common.role}</th>
+                      <th className="py-2 pr-4">{t.common.status}</th>
+                      <th className="py-2 text-right">{t.common.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9]">
+                    {state.invitations.map((inv) => (
+                      <tr key={inv.id}>
+                        <td className="py-2.5 pr-4 font-mono text-[#0F172A]">{inv.email}</td>
+                        <td className="py-2.5 pr-4 text-[#475569]">{inv.displayName}</td>
+                        <td className="py-2.5 pr-4 text-[#475569]">{ROLE_LABELS[inv.role][language]}</td>
+                        <td className="py-2.5 pr-4">
+                          <StatusText
+                            tone={inv.status === 'accepted' ? 'positive' : inv.status === 'pending' ? 'warning' : 'danger'}
+                          >
+                            {inv.status}
+                          </StatusText>
+                        </td>
+                        <td className="py-2.5 text-right">
+                          {inv.status === 'pending' && can('members:manage') && (
+                            <Button variant="ghost" size="sm" onClick={() => revokeInvitation(inv.id)}>
+                              Revoke
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </Surface>
       )}
 

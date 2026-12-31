@@ -11,7 +11,7 @@ const QUALITY_CHECKLISTS = [
 ];
 
 export function QAStudioModule() {
-  const { t, state, addQAPlan, addTestCasesToPlan, updateTestCaseStatus, addBug, updateBugStatus, pushToast } = useNexus();
+  const { mode, t, state, getAuthHeaders, addQAPlan, addTestCasesToPlan, updateTestCaseStatus, addBug, updateBugStatus, pushToast } = useNexus();
   const [tab, setTab] = useState<'plans' | 'bugs' | 'checklists'>('plans');
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
   const [bugOpen, setBugOpen] = useState(false);
@@ -30,10 +30,19 @@ export function QAStudioModule() {
   const handleAIDraftCases = async (planId: string, title: string, desc: string) => {
     setDraftingForPlan(planId);
     try {
+      if (mode !== 'cloud') {
+        pushToast('Protected AI endpoints require signing in with a verified Firebase account.', 'error');
+        return;
+      }
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/ai/utility', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: 'qa_cases', input: `Test Plan: ${title}\nDescription: ${desc}` }),
+        headers,
+        body: JSON.stringify({
+          organizationId: state.organization.id,
+          task: 'qa_cases',
+          input: `Test Plan: ${title}\nDescription: ${desc}`,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -49,8 +58,10 @@ export function QAStudioModule() {
         status: 'untested',
         origin: 'ai_draft',
       }));
-      addTestCasesToPlan(planId, drafted);
-      pushToast(`Added ${drafted.length} AI-drafted test cases (unexecuted).`, 'success');
+      const saved = await addTestCasesToPlan(planId, drafted);
+      if (saved.ok) {
+        pushToast(`Added ${drafted.length} AI-drafted test cases (unexecuted).`, 'success');
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Error drafting cases.', 'error');
     } finally {

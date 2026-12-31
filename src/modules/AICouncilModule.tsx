@@ -7,7 +7,7 @@ import type { AIAgentId, AIStructuredResponse, ModuleId } from '../types/nexus';
 import { Button, PageHeader, StatusText, Surface, TabBar, Textarea, cn } from '../components/ui';
 
 export function AICouncilModule() {
-  const { t, language, state, can, addAIMessage, queueAIProposal, reviewAIProposal, pushToast } = useNexus();
+  const { mode, t, language, state, can, getAuthHeaders, addAIMessage, queueAIProposal, reviewAIProposal, pushToast } = useNexus();
   const [tab, setTab] = useState<'council' | 'proposals'>('council');
   const [selectedAgentId, setSelectedAgentId] = useState<AIAgentId>('ceo');
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
@@ -35,12 +35,19 @@ export function AICouncilModule() {
       .map((d) => ({ title: d.title, content: d.content }));
 
     try {
+      if (mode !== 'cloud') {
+        const msg = 'Protected AI endpoints require signing in with a verified Firebase account.';
+        setErrorMsg(msg);
+        pushToast(msg, 'error');
+        return;
+      }
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/ai/council', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
-          agentName: agent.name,
-          systemInstruction: agent.systemInstruction,
+          organizationId: state.organization.id,
+          agentId: selectedAgentId,
           prompt: prompt.trim(),
           contextDocuments,
         }),
@@ -52,7 +59,7 @@ export function AICouncilModule() {
         return;
       }
 
-      addAIMessage({
+      const saved = await addAIMessage({
         id: `aim_${Date.now().toString(36)}`,
         agentId: selectedAgentId,
         prompt: prompt.trim(),
@@ -62,7 +69,7 @@ export function AICouncilModule() {
         usageMetadata: payload.usageMetadata,
         createdAt: new Date().toISOString(),
       });
-      setPrompt('');
+      if (saved.ok) setPrompt('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Network error calling Gemini.';
       setErrorMsg(msg);

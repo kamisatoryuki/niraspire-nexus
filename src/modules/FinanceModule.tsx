@@ -4,7 +4,10 @@ import { useNexus } from '../context/NexusContext';
 import {
   allocateProfitLargestRemainder,
   computeFinancialSummary,
+  convertMinorWithFx,
+  filterTransactionsByPeriod,
   formatMoney,
+  isValidPeriod,
   toMinorUnits,
 } from '../lib/finance';
 import type { CurrencyCode, TransactionType } from '../types/nexus';
@@ -50,8 +53,12 @@ export function FinanceModule() {
   const summary = computeFinancialSummary(state.transactions);
   const baseCur = state.organization.defaultCurrency;
   const activePolicy = state.profitPolicies[0];
+  const periodTxs = isValidPeriod(settlementPeriod)
+    ? filterTransactionsByPeriod(state.transactions, settlementPeriod)
+    : [];
+  const periodSummary = computeFinancialSummary(periodTxs, state.transactions);
   const previewAllocations = activePolicy
-    ? allocateProfitLargestRemainder(summary.netProfitMinor, activePolicy.allocations)
+    ? allocateProfitLargestRemainder(periodSummary.netProfitMinor, activePolicy.allocations)
     : [];
 
   return (
@@ -244,13 +251,17 @@ export function FinanceModule() {
                 </div>
                 <Button
                   variant="primary"
-                  onClick={() => {
-                    const res = runSettlement(activePolicy.id, settlementPeriod);
+                  onClick={async () => {
+                    const res = await runSettlement(activePolicy.id, settlementPeriod);
                     if (!res.ok) setSettlementError(res.error || t.finance.alreadySettled);
                   }}
                 >
                   {t.finance.runSettlement}
                 </Button>
+                <p className="text-xs text-[#64748B] w-full tabular-nums">
+                  Period {settlementPeriod}: {periodTxs.length} transactions · Net pool:{' '}
+                  {formatMoney(periodSummary.netProfitMinor, baseCur, language)}
+                </p>
                 {settlementError && <p className="text-xs text-[#DC2626] w-full">{settlementError}</p>}
               </div>
             )}
@@ -258,17 +269,22 @@ export function FinanceModule() {
 
           <Surface title="Settlement History" className="lg:col-span-5">
             <div className="divide-y divide-[#E2E8F0]">
-              {state.settlements.map((s) => (
-                <div key={s.id} className="py-3">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-mono font-medium text-[#0F172A]">{s.period}</span>
-                    <StatusText tone="positive">{s.status}</StatusText>
+              {state.settlements.length === 0 ? (
+                <p className="text-xs text-[#64748B] py-4">{t.common.emptyState}</p>
+              ) : (
+                state.settlements.map((s) => (
+                  <div key={s.id} className="py-3">
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="font-mono font-medium text-[#0F172A]">{s.period}</span>
+                      <StatusText tone="positive">{s.status}</StatusText>
+                    </div>
+                    <p className="font-mono text-xs text-[#475569] mt-1 tabular-nums">
+                      Pool: {formatMoney(s.netProfitMinor, s.currency, language)}
+                      {s.calculationSnapshot ? ` · ${s.calculationSnapshot.transactionCount} tx` : ''}
+                    </p>
                   </div>
-                  <p className="font-mono text-xs text-[#475569] mt-1 tabular-nums">
-                    Pool: {formatMoney(s.netProfitMinor, s.currency, language)}
-                  </p>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </Surface>
         </div>
@@ -278,24 +294,30 @@ export function FinanceModule() {
       <Modal open={txOpen} onOpenChange={setTxOpen} title={t.finance.recordTransaction}>
         <form
           className="space-y-4"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            const minor = toMinorUnits(Number(txAmount) || 0, txCurrency);
-            const fx = Number(txFx) || 1;
-            const baseMinor = Math.round(minor * fx);
-            recordTransaction({
-              type: txType,
-              amountMinor: minor,
-              currency: txCurrency,
-              fxRateToBase: fx,
-              baseAmountMinor: baseMinor,
-              description: txDesc.trim(),
-              category: txCat.trim(),
-              projectId: txProject || undefined,
-              date: new Date().toISOString().slice(0, 10),
-            });
-            setTxDesc('');
-            setTxOpen(false);
+            try {
+              const minor = toMinorUnits(Number(txAmount) || 0, txCurrency);
+              const fx = Number(txFx) || 1;
+              const baseMinor = convertMinorWithFx(minor, txFx.trim() || '1', txCurrency, baseCur);
+              const res = await recordTransaction({
+                type: txType,
+                amountMinor: minor,
+                currency: txCurrency,
+                fxRateToBase: fx,
+                baseAmountMinor: baseMinor,
+                description: txDesc.trim(),
+                category: txCat.trim(),
+                projectId: txProject || undefined,
+                date: new Date().toISOString().slice(0, 10),
+              });
+              if (res.ok) {
+                setTxDesc('');
+                setTxOpen(false);
+              }
+            } catch (err) {
+              setSettlementError(err instanceof Error ? err.message : 'Invalid transaction values.');
+            }
           }}
         >
           <Select label="Transaction Type" value={txType} onChange={(e) => setTxType(e.target.value as TransactionType)}>

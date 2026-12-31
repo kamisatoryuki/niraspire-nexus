@@ -54,6 +54,26 @@
       },
       "required": ["userId", "organizationId", "displayName", "role", "status", "isDemo", "createdAt", "updatedAt"]
     },
+    "OrgInvitation": {
+      "title": "Organization Invitation",
+      "description": "Pending or resolved email invitation to join an organization.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "jobTitle": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "finance_manager", "project_lead", "engineer", "qa_engineer", "researcher", "member"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "acceptedByUid": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "email", "displayName", "role", "status", "invitedBy", "isDemo", "createdAt", "updatedAt"]
+    },
     "Client": {
       "title": "Client",
       "description": "Canonical client record converted from leads or created directly.",
@@ -208,6 +228,7 @@
         "projectId": { "type": "string", "maxLength": 128 },
         "invoiceId": { "type": "string", "maxLength": 128 },
         "reversesTransactionId": { "type": "string", "maxLength": 128 },
+        "reversesTransactionType": { "type": "string", "enum": ["income", "project_expense", "overhead_expense"] },
         "date": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["posted", "reversed"] },
         "isDemo": { "type": "boolean" },
@@ -306,12 +327,30 @@
         "targetModule": { "type": "string", "maxLength": 60 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
         "isDemo": { "type": "boolean" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "organizationId", "agentId", "title", "summary", "targetModule", "status", "isDemo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AIConversation": {
+      "title": "AI Council Conversation Entry",
+      "description": "Persisted prompt and structured advisory response from the AI Council.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "agentId": { "type": "string", "maxLength": 60 },
+        "prompt": { "type": "string", "maxLength": 4000 },
+        "model": { "type": "string", "maxLength": 100 },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "agentId", "prompt", "model", "isDemo", "createdBy", "createdAt"]
     },
     "QABug": {
       "title": "QA Bug Report",
@@ -478,6 +517,7 @@
     "/users/{userId}": { "schema": "UserProfile", "description": "User profile and active workspace preference" },
     "/organizations/{orgId}": { "schema": "Organization", "description": "Top-level organization tenant record" },
     "/organizations/{orgId}/members/{userId}": { "schema": "OrgMember", "description": "Organization member directory and RBAC role assignment" },
+    "/organizations/{orgId}/invitations/{inviteId}": { "schema": "OrgInvitation", "description": "Email-verified pending organization invitations" },
     "/organizations/{orgId}/clients/{clientId}": { "schema": "Client", "description": "Canonical client records" },
     "/organizations/{orgId}/leads/{leadId}": { "schema": "Lead", "description": "CRM sales pipeline leads" },
     "/organizations/{orgId}/services/{serviceId}": { "schema": "ServiceCatalogItem", "description": "Service catalog and baseline pricing" },
@@ -489,6 +529,7 @@
     "/organizations/{orgId}/profitPolicies/{policyId}": { "schema": "ProfitPolicy", "description": "Founder profit sharing policies" },
     "/organizations/{orgId}/settlements/{settlementId}": { "schema": "Settlement", "description": "Period-locked profit settlements" },
     "/organizations/{orgId}/knowledgeDocuments/{documentId}": { "schema": "KnowledgeDocument", "description": "Internal documentation and SOPs" },
+    "/organizations/{orgId}/aiConversations/{msgId}": { "schema": "AIConversation", "description": "Persisted AI Council consultation history" },
     "/organizations/{orgId}/aiProposals/{proposalId}": { "schema": "AIProposal", "description": "AI Council human approval proposals" },
     "/organizations/{orgId}/qaPlans/{planId}": { "schema": "QAPlan", "description": "Project QA test plans" },
     "/organizations/{orgId}/qaBugs/{bugId}": { "schema": "QABug", "description": "Project QA bug reports" },

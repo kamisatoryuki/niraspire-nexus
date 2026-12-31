@@ -5,20 +5,43 @@ import { formatLocaleDate } from '../lib/i18n';
 import { Button, Input, Modal, PageHeader, cn } from '../components/ui';
 
 export function WorkspaceModule() {
-  const { t, language, state, addConversation, sendMessage } = useNexus();
-  const [selectedConvId, setSelectedConvId] = useState(state.conversations[0]?.id || '');
+  const {
+    mode,
+    t,
+    language,
+    state,
+    activeConversationId,
+    setActiveConversationId,
+    addConversation,
+    sendMessage,
+  } = useNexus();
   const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
   const [chanOpen, setChanOpen] = useState(false);
   const [chanName, setChanName] = useState('');
 
-  const activeConv = state.conversations.find((c) => c.id === selectedConvId) || state.conversations[0];
-  const threadMessages = activeConv ? state.messages.filter((m) => m.conversationId === activeConv.id) : [];
+  const activeConv =
+    state.conversations.find((c) => c.id === activeConversationId) || state.conversations[0];
+  const threadMessages = activeConv
+    ? state.messages.filter((m) => m.conversationId === activeConv.id)
+    : [];
 
-  const handleSend = (e: React.FormEvent) => {
+  const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeConv || !draft.trim()) return;
-    sendMessage(activeConv.id, draft);
-    setDraft('');
+    if (!activeConv || !draft.trim() || sending) return;
+    setSending(true);
+    try {
+      const res = await sendMessage(activeConv.id, draft);
+      if (res.ok) setDraft('');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const renderDeliveryLabel = (status?: 'sending' | 'persisted' | 'failed') => {
+    if (status === 'sending') return 'Sending…';
+    if (status === 'failed') return 'Failed to save';
+    return mode === 'cloud' ? 'Synced' : 'Preview only';
   };
 
   return (
@@ -38,37 +61,45 @@ export function WorkspaceModule() {
         {/* Channels Sidebar */}
         <div className="md:col-span-3 border-b md:border-b-0 md:border-r border-[#E2E8F0] p-3 bg-[#F8FAFC]">
           <p className="text-[11px] font-medium text-[#64748B] px-2 mb-2">{t.workspace.channels}</p>
-          <div className="space-y-0.5">
-            {state.conversations.map((conv) => (
-              <button
-                key={conv.id}
-                type="button"
-                onClick={() => setSelectedConvId(conv.id)}
-                className={cn(
-                  'w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-xs font-medium transition-colors text-left',
-                  activeConv?.id === conv.id
-                    ? 'bg-[#0F172A] text-white'
-                    : 'text-[#475569] hover:bg-[#E2E8F0]/60'
-                )}
-              >
-                <Hash className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{conv.name}</span>
-              </button>
-            ))}
-          </div>
+          {state.conversations.length === 0 ? (
+            <p className="text-xs text-[#64748B] px-2 py-2">No channels yet. Create one to start collaborating.</p>
+          ) : (
+            <div className="space-y-0.5">
+              {state.conversations.map((conv) => (
+                <button
+                  key={conv.id}
+                  type="button"
+                  onClick={() => setActiveConversationId(conv.id)}
+                  className={cn(
+                    'w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-xs font-medium transition-colors text-left',
+                    activeConv?.id === conv.id
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#475569] hover:bg-[#E2E8F0]/60'
+                  )}
+                >
+                  <Hash className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{conv.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Thread Area */}
         <div className="md:col-span-9 flex flex-col">
           <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
             <h2 className="text-sm font-display font-semibold text-[#0F172A]">
-              #{activeConv?.name || 'general'}
+              #{activeConv?.name || 'no-channel'}
             </h2>
-            <span className="text-xs text-[#64748B]">{t.workspace.realtimeSync}</span>
+            <span className="text-xs text-[#64748B]">
+              {mode === 'cloud' ? 'Live Firestore sync' : 'Demo preview (local)'}
+            </span>
           </div>
 
           <div className="flex-1 p-5 space-y-4 overflow-y-auto max-h-[420px]">
-            {threadMessages.length === 0 ? (
+            {!activeConv ? (
+              <p className="text-xs text-[#64748B] py-8 text-center">Create a channel first to persist messages.</p>
+            ) : threadMessages.length === 0 ? (
               <p className="text-xs text-[#64748B] py-8 text-center">No messages in this channel yet.</p>
             ) : (
               threadMessages.map((msg) => (
@@ -78,7 +109,18 @@ export function WorkspaceModule() {
                     <span className="text-[11px] text-[#94A3B8] tabular-nums">
                       {formatLocaleDate(msg.createdAt, language)}
                     </span>
-                    <span className="text-[11px] text-[#64748B]">· {t.workspace.delivered}</span>
+                    <span
+                      className={cn(
+                        'text-[11px]',
+                        msg.deliveryStatus === 'failed'
+                          ? 'text-[#DC2626]'
+                          : msg.deliveryStatus === 'sending'
+                          ? 'text-[#D97706]'
+                          : 'text-[#64748B]'
+                      )}
+                    >
+                      · {renderDeliveryLabel(msg.deliveryStatus)}
+                    </span>
                   </div>
                   <p className="text-sm text-[#334155] leading-relaxed">{msg.body}</p>
                 </div>
@@ -90,13 +132,14 @@ export function WorkspaceModule() {
             <input
               type="text"
               value={draft}
+              disabled={!activeConv || sending}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder={t.workspace.messagePlaceholder}
-              className="flex-1 rounded-md border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB]"
+              placeholder={activeConv ? t.workspace.messagePlaceholder : 'Create a channel first…'}
+              className="flex-1 rounded-md border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] disabled:bg-[#F8FAFC]"
             />
-            <Button type="submit" variant="primary" size="md" disabled={!draft.trim()}>
+            <Button type="submit" variant="primary" size="md" disabled={!activeConv || !draft.trim() || sending}>
               <Send className="w-4 h-4" />
-              {t.workspace.send}
+              {sending ? 'Sending…' : t.workspace.send}
             </Button>
           </form>
         </div>
@@ -105,12 +148,14 @@ export function WorkspaceModule() {
       <Modal open={chanOpen} onOpenChange={setChanOpen} title={t.workspace.newChannel}>
         <form
           className="space-y-4"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             if (!chanName.trim()) return;
-            addConversation(chanName.trim(), 'global');
-            setChanName('');
-            setChanOpen(false);
+            const res = await addConversation(chanName.trim(), 'global');
+            if (res.ok) {
+              setChanName('');
+              setChanOpen(false);
+            }
           }}
         >
           <Input label="Channel Name" value={chanName} onChange={(e) => setChanName(e.target.value)} placeholder="product-design" required />

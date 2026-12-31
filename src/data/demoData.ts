@@ -92,6 +92,7 @@ export function createDemoState(): NexusAppState {
         updatedAt: '2026-12-25T09:00:00Z',
       },
     ],
+    invitations: [],
     clients: [
       {
         id: 'cli_karya',
