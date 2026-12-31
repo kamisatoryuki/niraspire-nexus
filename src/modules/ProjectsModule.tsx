@@ -19,6 +19,9 @@ export function ProjectsModule() {
     toggleMilestone,
     addTask,
     updateTaskStatus,
+    mode,
+    pagination,
+    loadMore,
   } = useNexus();
 
   const [tab, setTab] = useState<'board' | 'list' | 'projects'>('board');
@@ -94,6 +97,7 @@ export function ProjectsModule() {
       </div>
 
       {tab === 'board' && (
+        <>
         <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-4">
           {KANBAN_COLS.map((col) => {
             const colTasks = filteredTasks.filter((tk) => tk.status === col);
@@ -133,6 +137,19 @@ export function ProjectsModule() {
             );
           })}
         </div>
+        {mode === 'cloud' && pagination.tasks.hasMore && (
+          <div className="pt-4">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pagination.tasks.loading}
+              onClick={() => loadMore('tasks')}
+            >
+              {pagination.tasks.loading ? 'Loading...' : 'Load more tasks'}
+            </Button>
+          </div>
+        )}
+        </>
       )}
 
       {tab === 'list' && (
@@ -184,12 +201,25 @@ export function ProjectsModule() {
                   ))}
                 </tbody>
               </table>
+              {mode === 'cloud' && pagination.tasks.hasMore && (
+                <div className="pt-3 border-t border-[#F1F5F9]">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pagination.tasks.loading}
+                    onClick={() => loadMore('tasks')}
+                  >
+                    {pagination.tasks.loading ? 'Loading...' : 'Load more tasks'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </Surface>
       )}
 
       {tab === 'projects' && (
+        <>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {state.projects.map((p) => {
             const prof = computeProjectProfitability(p.id, state.transactions);
@@ -274,6 +304,19 @@ export function ProjectsModule() {
             );
           })}
         </div>
+        {mode === 'cloud' && pagination.projects.hasMore && (
+          <div className="pt-4">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pagination.projects.loading}
+              onClick={() => loadMore('projects')}
+            >
+              {pagination.projects.loading ? 'Loading...' : 'Load more projects'}
+            </Button>
+          </div>
+        )}
+        </>
       )}
 
       {/* New Project Modal */}

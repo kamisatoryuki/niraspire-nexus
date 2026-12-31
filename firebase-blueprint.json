@@ -48,6 +48,7 @@
         "jobTitle": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["owner", "admin", "finance_manager", "project_lead", "engineer", "qa_engineer", "researcher", "member"] },
         "status": { "type": "string", "enum": ["active", "invited", "suspended"] },
+        "invitationId": { "type": "string", "maxLength": 128 },
         "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -67,12 +68,14 @@
         "role": { "type": "string", "enum": ["admin", "finance_manager", "project_lead", "engineer", "qa_engineer", "researcher", "member"] },
         "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
         "invitedBy": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time" },
         "acceptedByUid": { "type": "string", "maxLength": 128 },
+        "acceptedAt": { "type": "string", "format": "date-time" },
         "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "organizationId", "email", "displayName", "role", "status", "invitedBy", "isDemo", "createdAt", "updatedAt"]
+      "required": ["id", "organizationId", "email", "displayName", "role", "status", "invitedBy", "expiresAt", "isDemo", "createdAt", "updatedAt"]
     },
     "Client": {
       "title": "Client",
@@ -453,6 +456,7 @@
         "targetType": { "type": "string", "maxLength": 80 },
         "targetId": { "type": "string", "maxLength": 128 },
         "summary": { "type": "string", "maxLength": 500 },
+        "source": { "type": "string", "enum": ["client_member", "server_admin"] },
         "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -527,7 +531,7 @@
     "/organizations/{orgId}/transactions/{transactionId}": { "schema": "FinancialTransaction", "description": "Immutable posted financial ledger entries and reversals" },
     "/organizations/{orgId}/invoices/{invoiceId}": { "schema": "Invoice", "description": "Client invoices" },
     "/organizations/{orgId}/profitPolicies/{policyId}": { "schema": "ProfitPolicy", "description": "Founder profit sharing policies" },
-    "/organizations/{orgId}/settlements/{settlementId}": { "schema": "Settlement", "description": "Period-locked profit settlements" },
+    "/organizations/{orgId}/settlements/{settlementId}": { "schema": "Settlement", "description": "Read-only period-locked profit settlements (client writes denied; server-only)" },
     "/organizations/{orgId}/knowledgeDocuments/{documentId}": { "schema": "KnowledgeDocument", "description": "Internal documentation and SOPs" },
     "/organizations/{orgId}/aiConversations/{msgId}": { "schema": "AIConversation", "description": "Persisted AI Council consultation history" },
     "/organizations/{orgId}/aiProposals/{proposalId}": { "schema": "AIProposal", "description": "AI Council human approval proposals" },

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Plus } from 'lucide-react';
+import { Check, Copy, Plus } from 'lucide-react';
 import { useNexus } from '../context/NexusContext';
 import { computeFinancialSummary, filterTransactionsByPeriod, formatMoney, listAvailablePeriods } from '../lib/finance';
 import { formatLocaleDate } from '../lib/i18n';
+import { buildInvitationUrl, INVITABLE_ROLES, isInvitationExpired } from '../lib/invitations';
 import { ROLE_LABELS } from '../lib/permissions';
 import type { Role } from '../types/nexus';
 import { Button, Input, MetricTile, Modal, PageHeader, Select, StatusText, Surface, TabBar } from '../components/ui';
@@ -15,7 +16,11 @@ export function NexusCoreModule() {
     t,
     language,
     state,
+    transactionsComplete,
+    pagination,
+    loadMore,
     can,
+    pushToast,
     setActiveModule,
     updateOrganization,
     addMember,
@@ -30,6 +35,9 @@ export function NexusCoreModule() {
   const [newEmail, setNewEmail] = useState('');
   const [newTitle, setNewTitle] = useState('');
   const [newRole, setNewRole] = useState<Role>('engineer');
+  const [newExpiryDays, setNewExpiryDays] = useState('7');
+  const [latestInviteUrl, setLatestInviteUrl] = useState('');
+  const [copiedInviteId, setCopiedInviteId] = useState('');
 
   const [orgName, setOrgName] = useState(state.organization.name);
   const [orgTagline, setOrgTagline] = useState(state.organization.tagline);
@@ -74,21 +82,39 @@ export function NexusCoreModule() {
     })
   );
 
-  const handleInvite = (e: React.FormEvent) => {
+  const copyInviteUrl = async (url: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInviteId(key);
+      pushToast('Invitation link copied to clipboard.', 'success');
+      setTimeout(() => setCopiedInviteId((curr) => (curr === key ? '' : curr)), 2500);
+    } catch {
+      pushToast(`Copy manually: ${url}`, 'info');
+    }
+  };
+
+  const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newEmail.trim()) return;
-    addMember({
-      userId: `mem_${Date.now().toString(36)}`,
-      displayName: newName.trim(),
-      email: newEmail.trim(),
-      jobTitle: newTitle.trim() || 'Team Member',
-      role: newRole,
-      status: 'invited',
-    });
-    setNewName('');
-    setNewEmail('');
-    setNewTitle('');
-    setInviteOpen(false);
+    const res = await addMember(
+      {
+        userId: `mem_${Date.now().toString(36)}`,
+        displayName: newName.trim(),
+        email: newEmail.trim(),
+        jobTitle: newTitle.trim() || 'Team Member',
+        role: newRole,
+        status: 'invited',
+      },
+      Number(newExpiryDays) || 7
+    );
+    if (res.ok) {
+      if (res.inviteUrl) setLatestInviteUrl(res.inviteUrl);
+      setNewName('');
+      setNewEmail('');
+      setNewTitle('');
+      setNewExpiryDays('7');
+      setInviteOpen(false);
+    }
   };
 
   return (
@@ -127,6 +153,10 @@ export function NexusCoreModule() {
             <p className="text-xs text-[#64748B]">
               Financial metrics scoped to:{' '}
               <span className="font-mono font-medium text-[#0F172A]">{periodLabel}</span>
+              {' · '}
+              {transactionsComplete
+                ? `Complete ledger (${state.transactions.length} tx)`
+                : 'Ledger incomplete (reload required)'}
             </p>
             <select
               aria-label="Reporting period"
@@ -232,12 +262,14 @@ export function NexusCoreModule() {
                 {state.auditLogs.length === 0 ? (
                   <p className="text-xs text-[#64748B] py-4">{t.common.emptyState}</p>
                 ) : (
-                  state.auditLogs.slice(0, 6).map((log) => (
+                  state.auditLogs.slice(0, 8).map((log) => (
                     <div key={log.id} className="py-3 flex items-start justify-between gap-4">
                       <div className="min-w-0">
                         <p className="text-sm text-[#0F172A]">{log.summary}</p>
                         <p className="text-xs text-[#64748B] mt-0.5">
-                          {log.actorName} · {log.action} · {log.isDemo ? t.common.demoRecord : t.common.liveRecord}
+                          {log.actorName} · {log.action} ·{' '}
+                          {log.source === 'server_admin' ? 'Server-verified' : 'Member-authored activity'} ·{' '}
+                          {log.isDemo ? t.common.demoRecord : t.common.liveRecord}
                         </p>
                       </div>
                       <span className="text-xs text-[#94A3B8] whitespace-nowrap tabular-nums">
@@ -245,6 +277,18 @@ export function NexusCoreModule() {
                       </span>
                     </div>
                   ))
+                )}
+                {mode === 'cloud' && pagination.auditLogs.hasMore && (
+                  <div className="pt-3">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={pagination.auditLogs.loading}
+                      onClick={() => loadMore('auditLogs')}
+                    >
+                      {pagination.auditLogs.loading ? 'Loading...' : 'Load more activity'}
+                    </Button>
+                  </div>
                 )}
               </div>
             </Surface>
@@ -339,9 +383,29 @@ export function NexusCoreModule() {
             </table>
           </div>
 
+          {latestInviteUrl && (
+            <div className="mt-5 p-3.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-[#1E3A8A]">
+                  Latest Invitation Link (email delivery is not configured — share directly)
+                </p>
+                <p className="font-mono text-xs text-[#1E40AF] break-all mt-1">{latestInviteUrl}</p>
+              </div>
+              <Button variant="secondary" size="sm" onClick={() => copyInviteUrl(latestInviteUrl, 'latest')}>
+                {copiedInviteId === 'latest' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedInviteId === 'latest' ? 'Copied' : 'Copy Link'}
+              </Button>
+            </div>
+          )}
+
           {state.invitations.length > 0 && (
             <div className="mt-6 pt-5 border-t border-[#E2E8F0]">
-              <h3 className="text-xs font-semibold text-[#334155] mb-3">Pending & Historical Invitations</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 className="text-xs font-semibold text-[#334155]">Pending & Historical Invitations</h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Email delivery is not configured; copy and share each link with the invitee.
+                </p>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
@@ -349,32 +413,58 @@ export function NexusCoreModule() {
                       <th className="py-2 pr-4">Email</th>
                       <th className="py-2 pr-4">Name</th>
                       <th className="py-2 pr-4">{t.common.role}</th>
+                      <th className="py-2 pr-4">Expires</th>
                       <th className="py-2 pr-4">{t.common.status}</th>
                       <th className="py-2 text-right">{t.common.actions}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9]">
-                    {state.invitations.map((inv) => (
-                      <tr key={inv.id}>
-                        <td className="py-2.5 pr-4 font-mono text-[#0F172A]">{inv.email}</td>
-                        <td className="py-2.5 pr-4 text-[#475569]">{inv.displayName}</td>
-                        <td className="py-2.5 pr-4 text-[#475569]">{ROLE_LABELS[inv.role][language]}</td>
-                        <td className="py-2.5 pr-4">
-                          <StatusText
-                            tone={inv.status === 'accepted' ? 'positive' : inv.status === 'pending' ? 'warning' : 'danger'}
-                          >
-                            {inv.status}
-                          </StatusText>
-                        </td>
-                        <td className="py-2.5 text-right">
-                          {inv.status === 'pending' && can('members:manage') && (
-                            <Button variant="ghost" size="sm" onClick={() => revokeInvitation(inv.id)}>
-                              Revoke
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {state.invitations.map((inv) => {
+                      const expired = inv.status === 'pending' && isInvitationExpired(inv.expiresAt);
+                      const effectiveStatus = expired ? 'expired' : inv.status;
+                      const url =
+                        typeof window !== 'undefined'
+                          ? buildInvitationUrl(window.location.origin, inv.organizationId, inv.id)
+                          : '';
+                      return (
+                        <tr key={inv.id}>
+                          <td className="py-2.5 pr-4 font-mono text-[#0F172A]">{inv.email}</td>
+                          <td className="py-2.5 pr-4 text-[#475569]">{inv.displayName}</td>
+                          <td className="py-2.5 pr-4 text-[#475569]">{ROLE_LABELS[inv.role][language]}</td>
+                          <td className="py-2.5 pr-4 font-mono text-[#64748B] tabular-nums whitespace-nowrap">
+                            {formatLocaleDate(inv.expiresAt, language)}
+                          </td>
+                          <td className="py-2.5 pr-4">
+                            <StatusText
+                              tone={
+                                effectiveStatus === 'accepted'
+                                  ? 'positive'
+                                  : effectiveStatus === 'pending'
+                                    ? 'warning'
+                                    : 'danger'
+                              }
+                            >
+                              {effectiveStatus}
+                            </StatusText>
+                          </td>
+                          <td className="py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {effectiveStatus === 'pending' && url && (
+                                <Button variant="secondary" size="sm" onClick={() => copyInviteUrl(url, inv.id)}>
+                                  {copiedInviteId === inv.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                  {copiedInviteId === inv.id ? 'Copied' : 'Copy Link'}
+                                </Button>
+                              )}
+                              {inv.status === 'pending' && can('members:manage') && (
+                                <Button variant="ghost" size="sm" onClick={() => revokeInvitation(inv.id)}>
+                                  Revoke
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -409,13 +499,27 @@ export function NexusCoreModule() {
           <Input label="Full Name" value={newName} onChange={(e) => setNewName(e.target.value)} required />
           <Input label={t.common.email} type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} required />
           <Input label="Job Title" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
-          <Select label={t.common.role} value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
-            {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
-              <option key={r} value={r}>
-                {ROLE_LABELS[r][language]}
-              </option>
-            ))}
-          </Select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select label={t.common.role} value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
+              {INVITABLE_ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABELS[r][language]}
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="Expires In (days)"
+              type="number"
+              min={1}
+              max={90}
+              value={newExpiryDays}
+              onChange={(e) => setNewExpiryDays(e.target.value)}
+              required
+            />
+          </div>
+          <p className="text-xs text-[#64748B] leading-relaxed">
+            Owner role cannot be assigned via invitation. Email delivery is not configured — copy the generated link after creation and share it directly with the invitee.
+          </p>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setInviteOpen(false)}>
               {t.common.cancel}

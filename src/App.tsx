@@ -43,7 +43,7 @@ function NexusRouter() {
       </div>
     );
   }
-  if (mode === 'signed_out') {
+  if (mode === 'signed_out' || mode === 'invite_review') {
     return <AuthGate />;
   }
   return (

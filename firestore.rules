@@ -151,10 +151,11 @@ service cloud.firestore {
         isStr(data.displayName, 1, 120) &&
         isOptStr(data, 'email', 200) &&
         isOptStr(data, 'jobTitle', 120) &&
+        isOptStr(data, 'invitationId', 128) &&
         data.role in ['owner', 'admin', 'finance_manager', 'project_lead', 'engineer', 'qa_engineer', 'researcher', 'member'] &&
         data.status in ['active', 'invited', 'suspended'] &&
         data.isDemo is bool &&
-        data.keys().hasOnly(['userId', 'organizationId', 'displayName', 'email', 'jobTitle', 'role', 'status', 'isDemo', 'createdAt', 'updatedAt']);
+        data.keys().hasOnly(['userId', 'organizationId', 'displayName', 'email', 'jobTitle', 'invitationId', 'role', 'status', 'isDemo', 'createdAt', 'updatedAt']);
     }
 
     function isValidInvitation(data, orgId, inviteId) {
@@ -166,9 +167,11 @@ service cloud.firestore {
         data.role in ['admin', 'finance_manager', 'project_lead', 'engineer', 'qa_engineer', 'researcher', 'member'] &&
         data.status in ['pending', 'accepted', 'revoked'] &&
         isValidId(data.invitedBy) &&
+        data.expiresAt is timestamp &&
         isOptStr(data, 'acceptedByUid', 128) &&
+        (!('acceptedAt' in data) || data.acceptedAt is timestamp) &&
         data.isDemo is bool &&
-        data.keys().hasOnly(['id', 'organizationId', 'email', 'displayName', 'jobTitle', 'role', 'status', 'invitedBy', 'acceptedByUid', 'isDemo', 'createdAt', 'updatedAt']);
+        data.keys().hasOnly(['id', 'organizationId', 'email', 'displayName', 'jobTitle', 'role', 'status', 'invitedBy', 'expiresAt', 'acceptedByUid', 'acceptedAt', 'isDemo', 'createdAt', 'updatedAt']);
     }
 
     function isValidClient(data, orgId, clientId) {
@@ -526,8 +529,9 @@ service cloud.firestore {
         isStr(data.targetType, 1, 80) &&
         isStr(data.targetId, 1, 128) &&
         isStr(data.summary, 1, 500) &&
+        (!('source' in data) || data.source == 'client_member') &&
         data.isDemo is bool &&
-        data.keys().hasOnly(['id', 'organizationId', 'actorId', 'actorName', 'action', 'targetType', 'targetId', 'summary', 'isDemo', 'createdAt']);
+        data.keys().hasOnly(['id', 'organizationId', 'actorId', 'actorName', 'action', 'targetType', 'targetId', 'summary', 'source', 'isDemo', 'createdAt']);
     }
 
     // ---------------------------------------------------------
@@ -559,7 +563,22 @@ service cloud.firestore {
           // First owner bootstrap inside atomic batch or immediately after org creation
           (userId == request.auth.uid && incoming().role == 'owner' && incoming().status == 'active' && getAfter(orgPath(orgId)).data.ownerId == request.auth.uid) ||
           // Org admins may add non-owner members only
-          (isOrgAdmin(orgId) && incoming().role != 'owner')
+          (isOrgAdmin(orgId) && incoming().role != 'owner') ||
+          // Verified invitee creating own membership atomically alongside accepting a valid pending unexpired invitation
+          (
+            userId == request.auth.uid &&
+            incoming().role != 'owner' &&
+            incoming().status == 'active' &&
+            'invitationId' in incoming() &&
+            isValidId(incoming().invitationId) &&
+            get(orgSubPath(orgId, 'invitations', incoming().invitationId)).data.status == 'pending' &&
+            get(orgSubPath(orgId, 'invitations', incoming().invitationId)).data.email.lower() == request.auth.token.email.lower() &&
+            get(orgSubPath(orgId, 'invitations', incoming().invitationId)).data.role == incoming().role &&
+            get(orgSubPath(orgId, 'invitations', incoming().invitationId)).data.expiresAt > request.time &&
+            getAfter(orgSubPath(orgId, 'invitations', incoming().invitationId)).data.status == 'accepted' &&
+            getAfter(orgSubPath(orgId, 'invitations', incoming().invitationId)).data.acceptedByUid == request.auth.uid &&
+            getAfter(orgSubPath(orgId, 'invitations', incoming().invitationId)).data.acceptedAt == request.time
+          )
         ) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
         allow update: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(userId) && isValidMember(incoming(), orgId, userId) &&
           incoming().userId == existing().userId &&
@@ -576,24 +595,34 @@ service cloud.firestore {
           existing().role != 'owner';
       }
 
-      // Organization Invitations (admin-issued; verified invitee email can read own invite)
+      // Organization Invitations (admin-issued; verified invitee email can read & atomically accept unexpired invite)
       match /invitations/{inviteId} {
-        allow get: if isValidId(orgId) && isValidId(inviteId) && (isOrgAdmin(orgId) || (isVerified() && request.auth.token.email == existing().email));
+        allow get: if isValidId(orgId) && isValidId(inviteId) && (isOrgAdmin(orgId) || (isVerified() && request.auth.token.email.lower() == existing().email.lower()));
         allow list: if isOrgAdmin(orgId);
         allow create: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(inviteId) && isValidInvitation(incoming(), orgId, inviteId) &&
           incoming().status == 'pending' &&
           incoming().invitedBy == request.auth.uid &&
+          incoming().expiresAt > request.time &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(orgId) && isValidId(inviteId) && isValidInvitation(incoming(), orgId, inviteId) &&
           incoming().email == existing().email &&
           incoming().role == existing().role &&
           incoming().invitedBy == existing().invitedBy &&
+          incoming().expiresAt == existing().expiresAt &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           existing().status == 'pending' && (
             (isOrgAdmin(orgId) && incoming().status == 'revoked') ||
-            (isVerified() && request.auth.token.email == existing().email && incoming().status == 'accepted' && incoming().acceptedByUid == request.auth.uid)
+            (
+              isVerified() &&
+              request.auth.token.email.lower() == existing().email.lower() &&
+              existing().expiresAt > request.time &&
+              incoming().status == 'accepted' &&
+              incoming().acceptedByUid == request.auth.uid &&
+              incoming().acceptedAt == request.time &&
+              getAfter(memberPath(orgId, request.auth.uid)).data.invitationId == inviteId
+            )
           );
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(inviteId);
       }
@@ -718,15 +747,12 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // Live final settlements require trusted server-side Firebase Admin SDK computation.
+      // Client-authored settlement writes are strictly denied to prevent tampered financial totals.
       match /settlements/{settlementId} {
         allow get: if isValidId(orgId) && isValidId(settlementId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isFinanceWriter(orgId) && isValidId(orgId) && isValidId(settlementId) &&
-          isValidSettlement(incoming(), orgId, settlementId) &&
-          exists(orgSubPath(orgId, 'profitPolicies', incoming().policyId)) &&
-          incoming().createdBy == request.auth.uid &&
-          incoming().createdAt == request.time;
-        allow update, delete: if false;
+        allow create, update, delete: if false;
       }
 
       // Knowledge Base Documents
@@ -869,13 +895,24 @@ service cloud.firestore {
         allow delete: if isOrgAdmin(orgId) && isValidId(orgId) && isValidId(notificationId);
       }
 
-      // Immutable Audit Logs (client-side Starter Tier constraint: verified org member creates own actorId entry; immutable thereafter)
+      // Immutable Audit Logs (client-side Starter Tier constraint: verified org member creates own actorId entry tagged source='client_member'; immutable thereafter)
       match /auditLogs/{logId} {
         allow get: if isValidId(orgId) && isValidId(logId) && isOrgMember(orgId);
         allow list: if isOrgMember(orgId);
-        allow create: if isVerified() && isOrgMember(orgId) && isValidId(orgId) && isValidId(logId) &&
+        allow create: if isVerified() && isValidId(orgId) && isValidId(logId) &&
           isValidAuditLog(incoming(), orgId, logId) &&
-          incoming().createdAt == request.time;
+          incoming().createdAt == request.time && (
+            isOrgMember(orgId) ||
+            // Allow atomic invitation.accepted log during verified invitee membership bootstrap transaction
+            (
+              incoming().action == 'invitation.accepted' &&
+              incoming().targetType == 'member' &&
+              incoming().targetId == request.auth.uid &&
+              incoming().source == 'client_member' &&
+              existsAfter(memberPath(orgId, request.auth.uid)) &&
+              getAfter(memberPath(orgId, request.auth.uid)).data.status == 'active'
+            )
+          );
         allow update, delete: if false;
       }
     }

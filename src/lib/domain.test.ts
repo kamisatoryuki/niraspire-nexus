@@ -3,16 +3,25 @@ import assert from 'node:assert/strict';
 import {
   allocateProfitLargestRemainder,
   buildDeterministicSettlementId,
+  buildPeriodSettlementPreview,
   computeFinancialSummary,
   computeProjectProfitability,
   convertMinorWithFx,
   filterTransactionsByPeriod,
   isValidPeriod,
 } from './finance.js';
+import { mergeUniqueByKey } from './pagination.js';
 import { executeSandboxQuery } from './nl2sql.js';
 import { runWorldSimulation } from './worldLogic.js';
 import { hasPermission } from './permissions.js';
-import type { FinancialTransaction } from '../types/nexus.js';
+import {
+  buildInvitationUrl,
+  isInvitableRole,
+  isInvitationExpired,
+  parseInvitationParams,
+  validateInvitationForUser,
+} from './invitations.js';
+import type { FinancialTransaction, OrgInvitation, ProfitPolicy } from '../types/nexus.js';
 
 function makeTx(overrides: Partial<FinancialTransaction>): FinancialTransaction {
   return {
@@ -218,3 +227,203 @@ describe('NL2SQL Sandbox & World Logic', () => {
     assert.ok(sim.contradictions.length >= 1);
   });
 });
+describe('Invitations — Validation, Expiry & Privilege Guards', () => {
+  const nowMs = Date.parse('2026-12-30T12:00:00Z');
+  const baseInvite: OrgInvitation = {
+    id: 'inv_abc123',
+    organizationId: 'org_niraspire',
+    email: 'dev@niraspire.test',
+    displayName: 'New Engineer',
+    jobTitle: 'Backend Engineer',
+    role: 'engineer',
+    status: 'pending',
+    invitedBy: 'uid_owner',
+    expiresAt: '2027-01-06T12:00:00Z',
+    isDemo: false,
+    createdAt: '2026-12-30T12:00:00Z',
+    updatedAt: '2026-12-30T12:00:00Z',
+  };
+
+  it('never permits owner role via invitation', () => {
+    assert.equal(isInvitableRole('owner'), false);
+    assert.equal(isInvitableRole('admin'), true);
+    assert.equal(isInvitableRole('engineer'), true);
+  });
+
+  it('builds and parses valid invitation URLs and rejects invalid identifiers', () => {
+    const url = buildInvitationUrl('https://nexus.example.com', 'org_niraspire', 'inv_abc123');
+    const parsed = parseInvitationParams(new URL(url).search);
+    assert.deepEqual(parsed, { orgId: 'org_niraspire', inviteId: 'inv_abc123' });
+    assert.equal(parseInvitationParams('?inviteOrg=bad/path&inviteId=inv_1'), null);
+    assert.equal(parseInvitationParams('?inviteOrg=org_1'), null);
+  });
+
+  it('accepts a valid pending unexpired invitation with case-insensitive verified email match', () => {
+    const res = validateInvitationForUser(baseInvite, 'DEV@niraspire.test', true, nowMs);
+    assert.equal(res.valid, true);
+  });
+
+  it('rejects unverified email, mismatched email, revoked, accepted reuse, expired, and owner-role invites', () => {
+    assert.equal(validateInvitationForUser(baseInvite, 'dev@niraspire.test', false, nowMs).valid, false);
+    assert.equal(validateInvitationForUser(baseInvite, 'other@niraspire.test', true, nowMs).valid, false);
+    assert.equal(
+      validateInvitationForUser({ ...baseInvite, status: 'revoked' }, 'dev@niraspire.test', true, nowMs).valid,
+      false
+    );
+    assert.equal(
+      validateInvitationForUser({ ...baseInvite, status: 'accepted' }, 'dev@niraspire.test', true, nowMs).valid,
+      false
+    );
+    assert.equal(
+      validateInvitationForUser(
+        { ...baseInvite, expiresAt: '2026-12-29T12:00:00Z' },
+        'dev@niraspire.test',
+        true,
+        nowMs
+      ).valid,
+      false
+    );
+    assert.equal(
+      validateInvitationForUser({ ...baseInvite, role: 'owner' }, 'dev@niraspire.test', true, nowMs).valid,
+      false
+    );
+    assert.equal(isInvitationExpired('not-a-date', nowMs), true);
+    assert.equal(isInvitationExpired('2026-12-30T12:00:00Z', nowMs), true);
+    assert.equal(isInvitationExpired('2026-12-30T12:00:01Z', nowMs), false);
+  });
+
+  it('computes cross-period reversals inside complete ledger period settlement math', () => {
+    const all = [
+      makeTx({ id: 'tx_nov', type: 'income', baseAmountMinor: 100000, date: '2026-11-10', status: 'reversed' }),
+      makeTx({
+        id: 'rev_tx_nov',
+        type: 'reversal',
+        reversesTransactionId: 'tx_nov',
+        baseAmountMinor: -100000,
+        date: '2026-12-02',
+      }),
+      makeTx({ id: 'tx_dec_inc', type: 'income', baseAmountMinor: 400000, date: '2026-12-15' }),
+      makeTx({ id: 'tx_dec_exp', type: 'project_expense', baseAmountMinor: 100000, date: '2026-12-20' }),
+    ];
+    const decTxs = filterTransactionsByPeriod(all, '2026-12');
+    const summary = computeFinancialSummary(decTxs, all);
+    assert.equal(summary.totalIncomeMinor, 300000);
+    assert.equal(summary.projectExpenseMinor, 100000);
+    assert.equal(summary.netProfitMinor, 200000);
+    const shares = allocateProfitLargestRemainder(summary.netProfitMinor, [
+      { memberName: 'A', roleTitle: 'Lead', basisPoints: 6000 },
+      { memberName: 'B', roleTitle: 'Eng', basisPoints: 4000 },
+    ]);
+    assert.equal(shares[0].allocatedMinor, 120000);
+    assert.equal(shares[1].allocatedMinor, 80000);
+  });
+});
+
+describe('Pagination & Period Settlement Preview', () => {
+  const activePolicy: ProfitPolicy = {
+    id: 'pol_studio',
+    organizationId: 'org_test',
+    name: 'Studio Split',
+    currency: 'IDR',
+    active: true,
+    allocations: [
+      { memberName: 'Lead', roleTitle: 'Founder', basisPoints: 6000 },
+      { memberName: 'Dev', roleTitle: 'Engineer', basisPoints: 4000 },
+    ],
+    isDemo: true,
+    createdBy: 'uid_owner',
+    createdAt: '2026-12-01T00:00:00Z',
+  };
+
+  it('deduplicates paginated items by id and updates stale entries with incoming pages', () => {
+    const existing = [
+      { id: 'a', name: 'Old A' },
+      { id: 'b', name: 'B' },
+    ];
+    const incoming = [
+      { id: 'b', name: 'New B' },
+      { id: 'c', name: 'C' },
+    ];
+    const merged = mergeUniqueByKey(existing, incoming, 'id');
+    assert.deepEqual(merged, [
+      { id: 'a', name: 'Old A' },
+      { id: 'b', name: 'New B' },
+      { id: 'c', name: 'C' },
+    ]);
+
+    const members = mergeUniqueByKey(
+      [{ userId: 'u1', role: 'member' }],
+      [{ userId: 'u1', role: 'admin' }, { userId: 'u2', role: 'engineer' }],
+      'userId'
+    );
+    assert.equal(members.length, 2);
+    assert.equal(members[0].role, 'admin');
+  });
+
+  it('builds deterministic settlement previews with complete snapshot and rejects inactive policies or bad periods', () => {
+    const all = [
+      makeTx({ id: 'tx_nov', type: 'income', baseAmountMinor: 100000, date: '2026-11-12', status: 'reversed' }),
+      makeTx({
+        id: 'rev_tx_nov',
+        type: 'reversal',
+        reversesTransactionId: 'tx_nov',
+        baseAmountMinor: -100000,
+        date: '2026-12-05',
+      }),
+      makeTx({ id: 'tx_dec_inc', type: 'income', baseAmountMinor: 500000, date: '2026-12-12' }),
+      makeTx({ id: 'tx_dec_pe', type: 'project_expense', baseAmountMinor: 150000, date: '2026-12-14' }),
+      makeTx({ id: 'tx_dec_ovh', type: 'overhead_expense', baseAmountMinor: 50000, date: '2026-12-18' }),
+    ];
+
+    const preview = buildPeriodSettlementPreview({
+      orgId: 'org_test',
+      policy: activePolicy,
+      period: '2026-12',
+      allTransactions: all,
+      actorUid: 'uid_owner',
+      isDemo: true,
+    });
+
+    assert.equal(preview.id, 'set_pol_studio_2026-12');
+    assert.equal(preview.netProfitMinor, 200000);
+    assert.equal(preview.isDemo, true);
+    assert.deepEqual(preview.calculationSnapshot, {
+      totalIncomeMinor: 400000,
+      projectExpenseMinor: 150000,
+      overheadExpenseMinor: 50000,
+      grossProfitMinor: 250000,
+      netProfitMinor: 200000,
+      transactionCount: 4,
+      policyName: 'Studio Split',
+    });
+    assert.equal(preview.allocations[0].allocatedMinor, 120000);
+    assert.equal(preview.allocations[1].allocatedMinor, 80000);
+
+    assert.throws(
+      () =>
+        buildPeriodSettlementPreview({
+          orgId: 'org_test',
+          policy: { ...activePolicy, active: false },
+          period: '2026-12',
+          allTransactions: all,
+          actorUid: 'uid_owner',
+          isDemo: true,
+        }),
+      /inactive/
+    );
+
+    assert.throws(
+      () =>
+        buildPeriodSettlementPreview({
+          orgId: 'org_test',
+          policy: activePolicy,
+          period: '2026-13',
+          allTransactions: all,
+          actorUid: 'uid_owner',
+          isDemo: true,
+        }),
+      /Invalid period/
+    );
+  });
+});
+

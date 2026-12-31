@@ -33,7 +33,7 @@ function SafeMarkdown({ content }: { content: string }) {
 }
 
 export function KnowledgeModule() {
-  const { t, language, state, saveDocument } = useNexus();
+  const { t, language, state, saveDocument, mode, pagination, loadMore } = useNexus();
   const [selectedId, setSelectedId] = useState<string>(state.documents[0]?.id || '');
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(false);
@@ -137,6 +137,18 @@ export function KnowledgeModule() {
               );
             })}
           </div>
+          {mode === 'cloud' && pagination.documents.hasMore && (
+            <div className="pt-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={pagination.documents.loading}
+                onClick={() => loadMore('documents')}
+              >
+                {pagination.documents.loading ? 'Loading...' : 'Load more documents'}
+              </Button>
+            </div>
+          )}
         </div>
 
         <div className="lg:col-span-8">

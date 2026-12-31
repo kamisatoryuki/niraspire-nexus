@@ -2,7 +2,9 @@ import type {
   CurrencyCode,
   FinancialTransaction,
   Language,
+  ProfitPolicy,
   ProfitShareEntry,
+  Settlement,
   SettlementAllocationResult,
 } from '../types/nexus';
 
@@ -361,3 +363,51 @@ export function computeProjectProfitability(
     profitMinor: assertSafeBigInt(income - expense, 'project profitMinor'),
   };
 }
+
+/**
+ * Computes a complete, deterministic, period-scoped settlement preview from a full transaction set.
+ * NOTE: Read-only preview only — live authoritative settlements MUST be executed server-side.
+ */
+export function buildPeriodSettlementPreview(params: {
+  orgId: string;
+  policy: ProfitPolicy;
+  period: string;
+  allTransactions: FinancialTransaction[];
+  actorUid: string;
+  isDemo: boolean;
+}): Settlement {
+  const { orgId, policy, period, allTransactions, actorUid, isDemo } = params;
+  if (!policy.active) {
+    throw new Error(`Policy "${policy.name}" is inactive and cannot be settled.`);
+  }
+  if (!isValidPeriod(period)) {
+    throw new Error(`Invalid period "${period}". Expected YYYY-MM.`);
+  }
+  const periodTxs = filterTransactionsByPeriod(allTransactions, period);
+  const summary = computeFinancialSummary(periodTxs, allTransactions);
+  const allocations = allocateProfitLargestRemainder(summary.netProfitMinor, policy.allocations);
+
+  return {
+    id: buildDeterministicSettlementId(policy.id, period),
+    organizationId: orgId,
+    policyId: policy.id,
+    period,
+    netProfitMinor: summary.netProfitMinor,
+    currency: policy.currency,
+    allocations,
+    status: 'settled',
+    calculationSnapshot: {
+      totalIncomeMinor: summary.totalIncomeMinor,
+      projectExpenseMinor: summary.projectExpenseMinor,
+      overheadExpenseMinor: summary.overheadExpenseMinor,
+      grossProfitMinor: summary.grossProfitMinor,
+      netProfitMinor: summary.netProfitMinor,
+      transactionCount: periodTxs.length,
+      policyName: policy.name,
+    },
+    isDemo,
+    createdBy: actorUid,
+    createdAt: new Date().toISOString(),
+  };
+}
+

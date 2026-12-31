@@ -22,6 +22,9 @@ export function CRMModule() {
     updateProposalStatus,
     addProject,
     setActiveModule,
+    mode,
+    pagination,
+    loadMore,
   } = useNexus();
 
   const [tab, setTab] = useState<'pipeline' | 'clients' | 'services' | 'proposals'>('pipeline');
@@ -190,6 +193,18 @@ export function CRMModule() {
                   ))}
                 </tbody>
               </table>
+              {mode === 'cloud' && pagination.leads.hasMore && (
+                <div className="pt-3 border-t border-[#F1F5F9]">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pagination.leads.loading}
+                    onClick={() => loadMore('leads')}
+                  >
+                    {pagination.leads.loading ? 'Loading...' : 'Load more leads'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </Surface>
@@ -252,6 +267,18 @@ export function CRMModule() {
                   ))}
                 </tbody>
               </table>
+              {mode === 'cloud' && pagination.clients.hasMore && (
+                <div className="pt-3 border-t border-[#F1F5F9]">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pagination.clients.loading}
+                    onClick={() => loadMore('clients')}
+                  >
+                    {pagination.clients.loading ? 'Loading...' : 'Load more clients'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </Surface>

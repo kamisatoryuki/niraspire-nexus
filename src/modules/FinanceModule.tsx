@@ -15,6 +15,8 @@ import { Button, Input, MetricTile, Modal, PageHeader, Select, StatusText, Surfa
 
 export function FinanceModule() {
   const {
+    mode,
+    transactionsComplete,
     t,
     language,
     state,
@@ -211,6 +213,12 @@ export function FinanceModule() {
             subtitle={t.finance.allocationFormula}
             className="lg:col-span-7"
           >
+            {mode === 'cloud' && (
+              <div className="mb-4 p-3 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] leading-relaxed">
+                <strong>Live final settlement execution disabled:</strong> Authoritative profit settlements require a trusted server-side Firebase Admin SDK environment, which is unavailable on Starter Tier. Client-submitted settlement writes are blocked by Firestore security rules. Read-only projections below use the complete paginated ledger.
+              </div>
+            )}
+
             <table className="w-full text-sm text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#E2E8F0] text-xs font-medium text-[#64748B]">
@@ -237,34 +245,39 @@ export function FinanceModule() {
               </tbody>
             </table>
 
-            {can('finance:write') && (
-              <div className="mt-5 pt-4 border-t border-[#E2E8F0] flex flex-wrap items-end gap-3">
-                <div className="w-40">
-                  <Input
-                    label="Period (YYYY-MM)"
-                    value={settlementPeriod}
-                    onChange={(e) => {
-                      setSettlementPeriod(e.target.value);
-                      setSettlementError('');
-                    }}
-                  />
-                </div>
+            <div className="mt-5 pt-4 border-t border-[#E2E8F0] flex flex-wrap items-end gap-3">
+              <div className="w-40">
+                <Input
+                  label="Period (YYYY-MM)"
+                  value={settlementPeriod}
+                  onChange={(e) => {
+                    setSettlementPeriod(e.target.value);
+                    setSettlementError('');
+                  }}
+                />
+              </div>
+              {can('finance:write') && (
                 <Button
                   variant="primary"
+                  disabled={mode === 'cloud' || !activePolicy.active}
                   onClick={async () => {
                     const res = await runSettlement(activePolicy.id, settlementPeriod);
                     if (!res.ok) setSettlementError(res.error || t.finance.alreadySettled);
                   }}
                 >
-                  {t.finance.runSettlement}
+                  {mode === 'demo_preview' ? 'Run DEMO Settlement' : 'Settlement Locked (Server Required)'}
                 </Button>
-                <p className="text-xs text-[#64748B] w-full tabular-nums">
-                  Period {settlementPeriod}: {periodTxs.length} transactions · Net pool:{' '}
-                  {formatMoney(periodSummary.netProfitMinor, baseCur, language)}
-                </p>
-                {settlementError && <p className="text-xs text-[#DC2626] w-full">{settlementError}</p>}
-              </div>
-            )}
+              )}
+              <p className="text-xs text-[#64748B] w-full tabular-nums">
+                Period {settlementPeriod}: {periodTxs.length} period tx ·{' '}
+                {transactionsComplete ? `Complete ledger (${state.transactions.length} total)` : 'Ledger incomplete'} · Net pool:{' '}
+                {formatMoney(periodSummary.netProfitMinor, baseCur, language)}
+              </p>
+              {!activePolicy.active && (
+                <p className="text-xs text-[#DC2626] w-full">This policy is inactive and cannot be settled.</p>
+              )}
+              {settlementError && <p className="text-xs text-[#DC2626] w-full">{settlementError}</p>}
+            </div>
           </Surface>
 
           <Surface title="Settlement History" className="lg:col-span-5">
@@ -274,9 +287,14 @@ export function FinanceModule() {
               ) : (
                 state.settlements.map((s) => (
                   <div key={s.id} className="py-3">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="font-mono font-medium text-[#0F172A]">{s.period}</span>
-                      <StatusText tone="positive">{s.status}</StatusText>
+                    <div className="flex items-center justify-between text-sm gap-2">
+                      <span className="font-mono font-medium text-[#0F172A]">
+                        {s.period}
+                        {s.isDemo ? ' · DEMO' : ''}
+                      </span>
+                      <StatusText tone={s.isDemo ? 'info' : 'positive'}>
+                        {s.isDemo ? 'DEMO' : s.status}
+                      </StatusText>
                     </div>
                     <p className="font-mono text-xs text-[#475569] mt-1 tabular-nums">
                       Pool: {formatMoney(s.netProfitMinor, s.currency, language)}

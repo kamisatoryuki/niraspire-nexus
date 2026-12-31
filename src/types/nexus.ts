@@ -49,6 +49,7 @@ export interface OrgMember {
   jobTitle: string;
   role: Role;
   status: 'active' | 'invited' | 'suspended';
+  invitationId?: string;
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
@@ -63,7 +64,9 @@ export interface OrgInvitation {
   role: Role;
   status: 'pending' | 'accepted' | 'revoked';
   invitedBy: string;
+  expiresAt: string;
   acceptedByUid?: string;
+  acceptedAt?: string;
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
@@ -88,6 +91,7 @@ export interface AuditLog {
   targetType: string;
   targetId: string;
   summary: string;
+  source?: 'client_member' | 'server_admin';
   isDemo: boolean;
   createdAt: string;
 }

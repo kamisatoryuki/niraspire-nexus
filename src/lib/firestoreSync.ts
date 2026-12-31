@@ -1,6 +1,8 @@
 import {
+  Timestamp,
   collection,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
@@ -14,18 +16,17 @@ import {
   updateDoc,
   writeBatch,
   type DocumentData,
+  type QueryConstraint,
   type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
-  allocateProfitLargestRemainder,
-  buildDeterministicSettlementId,
-  computeFinancialSummary,
+  buildPeriodSettlementPreview,
   convertMinorWithFx,
-  filterTransactionsByPeriod,
-  isValidPeriod,
 } from './finance';
+import { mergeUniqueByKey } from './pagination';
+import { isInvitableRole, validateInvitationForUser } from './invitations';
 import type {
   AIProposal,
   ChatMessage,
@@ -39,10 +40,10 @@ import type {
   Organization,
   OrgInvitation,
   OrgMember,
-  ProfitPolicy,
   Role,
-  Settlement,
 } from '../types/nexus';
+
+export { buildPeriodSettlementPreview, mergeUniqueByKey };
 
 function normalizeTimestamp(val: unknown): string {
   if (val && typeof (val as { toDate?: () => Date }).toDate === 'function') {
@@ -61,6 +62,8 @@ function mapSnapshotDoc<T>(d: { id: string; data: () => DocumentData }): T {
   if ('createdAt' in data) mapped.createdAt = normalizeTimestamp(data.createdAt);
   if ('updatedAt' in data) mapped.updatedAt = normalizeTimestamp(data.updatedAt);
   if ('reviewedAt' in data && data.reviewedAt) mapped.reviewedAt = normalizeTimestamp(data.reviewedAt);
+  if ('expiresAt' in data && data.expiresAt) mapped.expiresAt = normalizeTimestamp(data.expiresAt);
+  if ('acceptedAt' in data && data.acceptedAt) mapped.acceptedAt = normalizeTimestamp(data.acceptedAt);
   return mapped as T;
 }
 
@@ -149,6 +152,7 @@ export async function ensureUserWorkspace(user: {
         jobTitle: String(memberData.jobTitle || 'Team Member'),
         role: memberData.role as Role,
         status: memberData.status as OrgMember['status'],
+        invitationId: typeof memberData.invitationId === 'string' ? memberData.invitationId : undefined,
         isDemo: Boolean(memberData.isDemo),
         createdAt: normalizeTimestamp(memberData.createdAt),
         updatedAt: normalizeTimestamp(memberData.updatedAt),
@@ -319,24 +323,32 @@ export interface PaginatedResult<T> {
   hasMore: boolean;
 }
 
+/**
+ * Stable cursor-based pagination using documentId() ordering and pageSize + 1 lookahead.
+ * Zero duplicate records across pages, accurate hasMore flag, zero composite indexes required.
+ */
 export async function loadOrgCollectionPage<T>(
   orgId: string,
   subcollection: string,
   pageSize = 50,
-  cursorDoc?: QueryDocumentSnapshot<DocumentData>
+  cursorDoc?: QueryDocumentSnapshot<DocumentData> | null
 ): Promise<PaginatedResult<T>> {
   const path = `organizations/${orgId}/${subcollection}`;
   const clampedSize = Math.min(Math.max(pageSize, 1), 100);
   try {
     const colRef = collection(db, path);
-    const q = cursorDoc
-      ? query(colRef, startAfter(cursorDoc), limit(clampedSize))
-      : query(colRef, limit(clampedSize));
-    const snap = await getDocs(q);
+    const constraints: QueryConstraint[] = [orderBy(documentId(), 'asc')];
+    if (cursorDoc) constraints.push(startAfter(cursorDoc));
+    constraints.push(limit(clampedSize + 1));
+
+    const snap = await getDocs(query(colRef, ...constraints));
+    const hasMore = snap.docs.length > clampedSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, clampedSize) : snap.docs;
+
     return {
-      items: snap.docs.map((d) => mapSnapshotDoc<T>(d)),
-      lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
-      hasMore: snap.docs.length === clampedSize,
+      items: pageDocs.map((d) => mapSnapshotDoc<T>(d)),
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      hasMore,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
@@ -350,6 +362,41 @@ export async function loadOrgCollection<T>(
 ): Promise<T[]> {
   const page = await loadOrgCollectionPage<T>(orgId, subcollection, maxItems);
   return page.items;
+}
+
+/**
+ * Pages cleanly through ALL transactions for an organization using stable cursor batches
+ * so financial aggregations and cross-period reversal lookups never silently truncate at 50 docs.
+ */
+export async function fetchAllOrgTransactions(
+  orgId: string,
+  pageSize = 100
+): Promise<FinancialTransaction[]> {
+  const seen = new Map<string, FinancialTransaction>();
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  let hasMore = true;
+  let guard = 0;
+
+  while (hasMore && guard < 500) {
+    guard += 1;
+    const page: PaginatedResult<FinancialTransaction> = await loadOrgCollectionPage<FinancialTransaction>(
+      orgId,
+      'transactions',
+      pageSize,
+      cursor
+    );
+    for (const tx of page.items) {
+      seen.set(tx.id, tx);
+    }
+    cursor = page.lastDoc;
+    hasMore = page.hasMore;
+  }
+
+  if (hasMore) {
+    throw new Error('Transaction history exceeded client pagination safety limit; server-side aggregation is required.');
+  }
+
+  return Array.from(seen.values()).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
 }
 
 /**
@@ -429,8 +476,86 @@ export async function updateUserLanguagePref(uid: string, language: 'en' | 'id')
   }
 }
 
+function buildAuditRecordPayload(params: {
+  auditId: string;
+  orgId: string;
+  actorId: string;
+  actorName: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+}) {
+  return {
+    id: params.auditId,
+    organizationId: params.orgId,
+    actorId: params.actorId,
+    actorName: params.actorName.slice(0, 120),
+    action: params.action,
+    targetType: params.targetType,
+    targetId: params.targetId,
+    summary: params.summary.slice(0, 500),
+    source: 'client_member' as const,
+    isDemo: false,
+    createdAt: serverTimestamp(),
+  };
+}
+
 /**
- * Atomic lead-to-client conversion transaction (prevents duplicate client creation).
+ * Atomic member role update + activity audit entry.
+ */
+export async function updateMemberRoleTx(params: {
+  orgId: string;
+  targetUserId: string;
+  nextRole: Role;
+  actorUid: string;
+  actorName: string;
+  auditId: string;
+}): Promise<void> {
+  const { orgId, targetUserId, nextRole, actorUid, actorName, auditId } = params;
+  const memberRef = doc(db, 'organizations', orgId, 'members', targetUserId);
+  const auditRef = doc(db, 'organizations', orgId, 'auditLogs', auditId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(memberRef);
+      if (!snap.exists()) throw new Error('Member not found.');
+      const existing = snap.data() as OrgMember;
+      if (targetUserId === actorUid) {
+        throw new Error('Members cannot modify their own role.');
+      }
+      if (existing.role === 'owner' && nextRole !== 'owner') {
+        throw new Error('The organization owner cannot be demoted.');
+      }
+
+      tx.update(memberRef, {
+        role: nextRole,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(
+        auditRef,
+        buildAuditRecordPayload({
+          auditId,
+          orgId,
+          actorId: actorUid,
+          actorName,
+          action: 'member.role_updated',
+          targetType: 'member',
+          targetId: targetUserId,
+          summary: `Changed role for ${existing.displayName} from ${existing.role} to ${nextRole}.`,
+        })
+      );
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('cannot') || err.message.includes('not found'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `organizations/${orgId}/members/${targetUserId}`);
+  }
+}
+
+/**
+ * Atomic lead-to-client conversion transaction (prevents duplicate client creation) + audit record.
  */
 export async function convertLeadToClientTx(params: {
   orgId: string;
@@ -492,18 +617,19 @@ export async function convertLeadToClientTx(params: {
         updatedAt: serverTimestamp(),
       });
 
-      tx.set(auditRef, {
-        id: auditId,
-        organizationId: orgId,
-        actorId: actorUid,
-        actorName,
-        action: 'lead.converted',
-        targetType: 'client',
-        targetId: resultClient.id,
-        summary: `Converted lead "${lead.title}" to client "${resultClient.companyName}".`,
-        isDemo: false,
-        createdAt: serverTimestamp(),
-      });
+      tx.set(
+        auditRef,
+        buildAuditRecordPayload({
+          auditId,
+          orgId,
+          actorId: actorUid,
+          actorName,
+          action: 'lead.converted',
+          targetType: 'client',
+          targetId: resultClient.id,
+          summary: `Converted lead "${lead.title}" to client "${resultClient.companyName}".`,
+        })
+      );
 
       return resultClient;
     });
@@ -583,18 +709,19 @@ export async function markInvoicePaidTx(params: {
         ...txPayload,
         createdAt: serverTimestamp(),
       });
-      tx.set(auditRef, {
-        id: auditId,
-        organizationId: orgId,
-        actorId: actorUid,
-        actorName,
-        action: 'invoice.paid',
-        targetType: 'invoice',
-        targetId: inv.id,
-        summary: `Marked ${inv.invoiceNumber} paid and posted income transaction ${txId}.`,
-        isDemo: false,
-        createdAt: serverTimestamp(),
-      });
+      tx.set(
+        auditRef,
+        buildAuditRecordPayload({
+          auditId,
+          orgId,
+          actorId: actorUid,
+          actorName,
+          action: 'invoice.paid',
+          targetType: 'invoice',
+          targetId: inv.id,
+          summary: `Marked ${inv.invoiceNumber} paid and posted income transaction ${txId}.`,
+        })
+      );
 
       const nowIso = new Date().toISOString();
       return {
@@ -668,18 +795,19 @@ export async function reverseTransactionTx(params: {
 
       tx.update(origRef, { status: 'reversed' });
       tx.set(revRef, { ...revPayload, createdAt: serverTimestamp() });
-      tx.set(auditRef, {
-        id: auditId,
-        organizationId: orgId,
-        actorId: actorUid,
-        actorName,
-        action: 'transaction.reversed',
-        targetType: 'transaction',
-        targetId: orig.id,
-        summary: `Reversed ${orig.type} entry ${orig.id} via ${revId}.`,
-        isDemo: false,
-        createdAt: serverTimestamp(),
-      });
+      tx.set(
+        auditRef,
+        buildAuditRecordPayload({
+          auditId,
+          orgId,
+          actorId: actorUid,
+          actorName,
+          action: 'transaction.reversed',
+          targetType: 'transaction',
+          targetId: orig.id,
+          summary: `Reversed ${orig.type} entry ${orig.id} via ${revId}.`,
+        })
+      );
 
       return { ...revPayload, createdAt: new Date().toISOString() };
     });
@@ -688,85 +816,6 @@ export async function reverseTransactionTx(params: {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `organizations/${orgId}/transactions/${txId}`);
-  }
-}
-
-/**
- * Atomic, period-scoped, duplicate-proof profit settlement.
- * Deterministic doc ID `set_${policyId}_${period}` prevents concurrent/cross-session duplicates.
- */
-export async function runSettlementTx(params: {
-  orgId: string;
-  policy: ProfitPolicy;
-  period: string;
-  transactions: FinancialTransaction[];
-  actorUid: string;
-  actorName: string;
-  auditId: string;
-}): Promise<Settlement> {
-  const { orgId, policy, period, transactions, actorUid, actorName, auditId } = params;
-  if (!isValidPeriod(period)) {
-    throw new Error(`Invalid period "${period}". Expected YYYY-MM.`);
-  }
-
-  const settlementId = buildDeterministicSettlementId(policy.id, period);
-  const settlementRef = doc(db, 'organizations', orgId, 'settlements', settlementId);
-  const auditRef = doc(db, 'organizations', orgId, 'auditLogs', auditId);
-
-  const periodTxs = filterTransactionsByPeriod(transactions, period);
-  const summary = computeFinancialSummary(periodTxs, transactions);
-  const allocations = allocateProfitLargestRemainder(summary.netProfitMinor, policy.allocations);
-
-  try {
-    return await runTransaction(db, async (tx) => {
-      const existingSnap = await tx.get(settlementRef);
-      if (existingSnap.exists()) {
-        throw new Error(`Period ${period} has already been settled for policy "${policy.name}".`);
-      }
-
-      const payload = {
-        id: settlementId,
-        organizationId: orgId,
-        policyId: policy.id,
-        period,
-        netProfitMinor: summary.netProfitMinor,
-        currency: policy.currency,
-        allocations,
-        status: 'settled' as const,
-        calculationSnapshot: {
-          totalIncomeMinor: summary.totalIncomeMinor,
-          projectExpenseMinor: summary.projectExpenseMinor,
-          overheadExpenseMinor: summary.overheadExpenseMinor,
-          grossProfitMinor: summary.grossProfitMinor,
-          netProfitMinor: summary.netProfitMinor,
-          transactionCount: periodTxs.length,
-          policyName: policy.name,
-        },
-        isDemo: false,
-        createdBy: actorUid,
-      };
-
-      tx.set(settlementRef, { ...payload, createdAt: serverTimestamp() });
-      tx.set(auditRef, {
-        id: auditId,
-        organizationId: orgId,
-        actorId: actorUid,
-        actorName,
-        action: 'settlement.created',
-        targetType: 'settlement',
-        targetId: settlementId,
-        summary: `Executed BigInt settlement for period ${period} (${periodTxs.length} tx).`,
-        isDemo: false,
-        createdAt: serverTimestamp(),
-      });
-
-      return { ...payload, createdAt: new Date().toISOString() };
-    });
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('already been settled')) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, `organizations/${orgId}/settlements/${settlementId}`);
   }
 }
 
@@ -805,18 +854,19 @@ export async function reviewAIProposalTx(params: {
         updatedAt: serverTimestamp(),
       });
 
-      tx.set(auditRef, {
-        id: auditId,
-        organizationId: orgId,
-        actorId: reviewerUid,
-        actorName: reviewerName,
-        action: `ai_proposal.${decision}`,
-        targetType: 'aiProposal',
-        targetId: proposalId,
-        summary: `${decision === 'approved' ? 'Approved' : 'Rejected'} AI proposal "${existing.title}" (no automatic execution performed).`,
-        isDemo: false,
-        createdAt: serverTimestamp(),
-      });
+      tx.set(
+        auditRef,
+        buildAuditRecordPayload({
+          auditId,
+          orgId,
+          actorId: reviewerUid,
+          actorName: reviewerName,
+          action: `ai_proposal.${decision}`,
+          targetType: 'aiProposal',
+          targetId: proposalId,
+          summary: `${decision === 'approved' ? 'Approved' : 'Rejected'} AI proposal "${existing.title}" (no automatic execution performed).`,
+        })
+      );
     });
     return new Date().toISOString();
   } catch (err) {
@@ -828,27 +878,133 @@ export async function reviewAIProposalTx(params: {
 }
 
 /**
- * Invitations workflow (replaces fake mem_* UIDs).
+ * Atomic invitation creation + audit entry.
+ * Stores expiresAt as a Firestore Timestamp so security rules enforce server-time expiry directly.
  */
-export async function createInvitationDoc(invite: Omit<OrgInvitation, 'createdAt' | 'updatedAt'>): Promise<void> {
-  await createOrgDoc(invite.organizationId, 'invitations', invite.id, {
-    ...invite,
-    email: invite.email.trim().toLowerCase(),
-  });
+export async function createInvitationTx(params: {
+  invite: Omit<OrgInvitation, 'createdAt' | 'updatedAt'>;
+  actorName: string;
+  auditId: string;
+}): Promise<void> {
+  const { invite, actorName, auditId } = params;
+  if (!isInvitableRole(invite.role)) {
+    throw new Error(`Role "${invite.role}" cannot be assigned through an invitation.`);
+  }
+  const expiresMs = Date.parse(invite.expiresAt);
+  if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+    throw new Error('Invitation expiry must be a valid future date.');
+  }
+
+  const inviteRef = doc(db, 'organizations', invite.organizationId, 'invitations', invite.id);
+  const auditRef = doc(db, 'organizations', invite.organizationId, 'auditLogs', auditId);
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(inviteRef, {
+      id: invite.id,
+      organizationId: invite.organizationId,
+      email: invite.email.trim().toLowerCase(),
+      displayName: invite.displayName.trim().slice(0, 120),
+      jobTitle: (invite.jobTitle || 'Team Member').trim().slice(0, 120),
+      role: invite.role,
+      status: 'pending',
+      invitedBy: invite.invitedBy,
+      expiresAt: Timestamp.fromMillis(expiresMs),
+      isDemo: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(
+      auditRef,
+      buildAuditRecordPayload({
+        auditId,
+        orgId: invite.organizationId,
+        actorId: invite.invitedBy,
+        actorName,
+        action: 'invitation.created',
+        targetType: 'invitation',
+        targetId: invite.id,
+        summary: `Issued invitation for ${invite.email.trim().toLowerCase()} as ${invite.role}.`,
+      })
+    );
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `organizations/${invite.organizationId}/invitations/${invite.id}`);
+  }
 }
 
-export async function revokeInvitationDoc(orgId: string, inviteId: string): Promise<void> {
-  await updateOrgDoc(orgId, 'invitations', inviteId, { status: 'revoked' });
+export async function revokeInvitationTx(params: {
+  orgId: string;
+  inviteId: string;
+  actorUid: string;
+  actorName: string;
+  auditId: string;
+}): Promise<void> {
+  const { orgId, inviteId, actorUid, actorName, auditId } = params;
+  const inviteRef = doc(db, 'organizations', orgId, 'invitations', inviteId);
+  const auditRef = doc(db, 'organizations', orgId, 'auditLogs', auditId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(inviteRef);
+      if (!snap.exists()) throw new Error('Invitation not found.');
+      const inv = mapSnapshotDoc<OrgInvitation>(snap);
+      if (inv.status !== 'pending') {
+        throw new Error(`Only pending invitations can be revoked (current status: ${inv.status}).`);
+      }
+      tx.update(inviteRef, {
+        status: 'revoked',
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(
+        auditRef,
+        buildAuditRecordPayload({
+          auditId,
+          orgId,
+          actorId: actorUid,
+          actorName,
+          action: 'invitation.revoked',
+          targetType: 'invitation',
+          targetId: inviteId,
+          summary: `Revoked pending invitation for ${inv.email}.`,
+        })
+      );
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('Only pending') || err.message.includes('not found'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `organizations/${orgId}/invitations/${inviteId}`);
+  }
 }
 
+export async function fetchInvitationById(orgId: string, inviteId: string): Promise<OrgInvitation | null> {
+  const path = `organizations/${orgId}/invitations/${inviteId}`;
+  try {
+    const snap = await getDoc(doc(db, path));
+    if (!snap.exists()) return null;
+    return mapSnapshotDoc<OrgInvitation>(snap);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+/**
+ * Atomic verified-email invitation acceptance.
+ * Writes members/{uid} (referencing invitationId verified via get()/getAfter() in firestore.rules),
+ * transitions invitation to 'accepted', switches users/{uid}.activeOrganizationId, and logs audit.
+ */
 export async function acceptInvitationTx(params: {
   orgId: string;
   inviteId: string;
-  user: { uid: string; email: string; displayName: string };
+  user: { uid: string; email: string; displayName: string; emailVerified: boolean; photoURL?: string | null };
+  auditId: string;
 }): Promise<OrgMember> {
-  const { orgId, inviteId, user } = params;
+  const { orgId, inviteId, user, auditId } = params;
   const inviteRef = doc(db, 'organizations', orgId, 'invitations', inviteId);
   const memberRef = doc(db, 'organizations', orgId, 'members', user.uid);
+  const userRef = doc(db, 'users', user.uid);
+  const auditRef = doc(db, 'organizations', orgId, 'auditLogs', auditId);
 
   try {
     return await runTransaction(db, async (tx) => {
@@ -857,21 +1013,29 @@ export async function acceptInvitationTx(params: {
         throw new Error('Invitation not found.');
       }
       const inv = mapSnapshotDoc<OrgInvitation>(snap);
-      if (inv.status !== 'pending') {
-        throw new Error(`Invitation is ${inv.status}.`);
+      const check = validateInvitationForUser(inv, user.email, user.emailVerified);
+      if (!check.valid) {
+        throw new Error(check.error || 'Invitation cannot be accepted.');
       }
-      if (inv.email.toLowerCase() !== user.email.trim().toLowerCase()) {
-        throw new Error('This invitation was issued for a different email address.');
+
+      const existingMemberSnap = await tx.get(memberRef);
+      if (existingMemberSnap.exists()) {
+        throw new Error('Your account is already a member of this organization.');
       }
+
+      const userSnap = await tx.get(userRef);
+      const normalizedEmail = user.email.trim().toLowerCase();
+      const memberDisplayName = (user.displayName || inv.displayName || normalizedEmail.split('@')[0]).slice(0, 120);
 
       const memberPayload = {
         userId: user.uid,
         organizationId: orgId,
-        displayName: (user.displayName || inv.displayName).slice(0, 120),
-        email: user.email.trim().toLowerCase(),
+        displayName: memberDisplayName,
+        email: normalizedEmail,
         jobTitle: inv.jobTitle || 'Team Member',
         role: inv.role,
         status: 'active' as const,
+        invitationId: inviteId,
         isDemo: false,
       };
 
@@ -883,13 +1047,57 @@ export async function acceptInvitationTx(params: {
       tx.update(inviteRef, {
         status: 'accepted',
         acceptedByUid: user.uid,
+        acceptedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      if (userSnap.exists()) {
+        tx.update(userRef, {
+          activeOrganizationId: orgId,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(userRef, {
+          uid: user.uid,
+          displayName: memberDisplayName,
+          email: normalizedEmail,
+          photoURL: (user.photoURL || '').slice(0, 500),
+          language: 'en',
+          activeOrganizationId: orgId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(
+        auditRef,
+        buildAuditRecordPayload({
+          auditId,
+          orgId,
+          actorId: user.uid,
+          actorName: memberDisplayName,
+          action: 'invitation.accepted',
+          targetType: 'member',
+          targetId: user.uid,
+          summary: `Accepted invitation ${inviteId} and joined organization as ${inv.role}.`,
+        })
+      );
 
       const nowIso = new Date().toISOString();
       return { ...memberPayload, createdAt: nowIso, updatedAt: nowIso };
     });
   } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Invitation') ||
+        err.message.includes('already') ||
+        err.message.includes('verified') ||
+        err.message.includes('different email') ||
+        err.message.includes('expired') ||
+        err.message.includes('revoked'))
+    ) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `organizations/${orgId}/invitations/${inviteId}`);
   }
 }
@@ -903,7 +1111,7 @@ export function subscribeConversations(
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `organizations/${orgId}/conversations`;
-  const q = query(collection(db, path), limit(50));
+  const q = query(collection(db, path), orderBy(documentId(), 'asc'), limit(50));
   return onSnapshot(
     q,
     (snap) => {

@@ -1,21 +1,28 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
-  createInvitationDoc,
-  createOrgDoc,
+  acceptInvitationTx,
+  buildPeriodSettlementPreview,
   convertLeadToClientTx,
+  createInvitationTx,
+  createOrgDoc,
   ensureParentConversation,
   ensureUserWorkspace,
+  fetchAllOrgTransactions,
+  fetchInvitationById,
   loadOrgCollection,
+  loadOrgCollectionPage,
   markInvoicePaidTx,
+  mergeUniqueByKey,
   reverseTransactionTx,
   reviewAIProposalTx,
-  revokeInvitationDoc,
-  runSettlementTx,
+  revokeInvitationTx,
   seedDemoSubsetToFirestore,
   subscribeConversations,
   subscribeMessages,
+  updateMemberRoleTx,
   updateOrgDoc,
   updateOrganizationProfileDoc,
   updateUserLanguagePref,
@@ -23,14 +30,14 @@ import {
 import { createDemoState } from '../data/demoData';
 import { TRANSLATIONS, type Translations } from '../lib/i18n';
 import { hasPermission, type Permission } from '../lib/permissions';
+import { convertMinorWithFx } from '../lib/finance';
 import {
-  allocateProfitLargestRemainder,
-  buildDeterministicSettlementId,
-  computeFinancialSummary,
-  convertMinorWithFx,
-  filterTransactionsByPeriod,
-  isValidPeriod,
-} from '../lib/finance';
+  buildInvitationUrl,
+  isInvitableRole,
+  parseInvitationParams,
+  validateInvitationForUser,
+  type PendingInviteParams,
+} from '../lib/invitations';
 import type {
   AIMessageRecord,
   AIProposal,
@@ -65,7 +72,93 @@ import type {
   WorldSystem,
 } from '../types/nexus';
 
-type AppMode = 'loading' | 'signed_out' | 'demo_preview' | 'cloud';
+type AppMode = 'loading' | 'signed_out' | 'invite_review' | 'demo_preview' | 'cloud';
+
+export interface PendingInviteState {
+  orgId: string;
+  inviteId: string;
+  invitation: OrgInvitation | null;
+  loading: boolean;
+  accepting: boolean;
+  valid: boolean;
+  error?: string;
+}
+
+export type PaginatableCollection =
+  | 'clients'
+  | 'leads'
+  | 'projects'
+  | 'tasks'
+  | 'documents'
+  | 'auditLogs';
+
+export interface CollectionPaginationState {
+  hasMore: boolean;
+  loading: boolean;
+}
+
+const PENDING_INVITE_STORAGE_KEY = 'nexus_pending_invite';
+
+const SUBCOLLECTION_MAP: Record<PaginatableCollection, string> = {
+  clients: 'clients',
+  leads: 'leads',
+  projects: 'projects',
+  tasks: 'tasks',
+  documents: 'knowledgeDocuments',
+  auditLogs: 'auditLogs',
+};
+
+const EMPTY_PAGINATION: Record<PaginatableCollection, CollectionPaginationState> = {
+  clients: { hasMore: false, loading: false },
+  leads: { hasMore: false, loading: false },
+  projects: { hasMore: false, loading: false },
+  tasks: { hasMore: false, loading: false },
+  documents: { hasMore: false, loading: false },
+  auditLogs: { hasMore: false, loading: false },
+};
+
+function readPendingInviteParams(): PendingInviteParams | null {
+  if (typeof window === 'undefined') return null;
+  const fromUrl = parseInvitationParams(window.location.search);
+  if (fromUrl) {
+    try {
+      window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, JSON.stringify(fromUrl));
+    } catch {
+      // sessionStorage may be unavailable
+    }
+    return fromUrl;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingInviteParams>;
+    if (typeof parsed.orgId === 'string' && typeof parsed.inviteId === 'string') {
+      return parseInvitationParams(`?inviteOrg=${encodeURIComponent(parsed.orgId)}&inviteId=${encodeURIComponent(parsed.inviteId)}`);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function clearPendingInviteStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('inviteOrg') || url.searchParams.has('inviteId')) {
+      url.searchParams.delete('inviteOrg');
+      url.searchParams.delete('inviteId');
+      window.history.replaceState({}, '', url.toString());
+    }
+  } catch {
+    // Ignore URL errors
+  }
+}
 
 interface ToastMessage {
   id: string;
@@ -76,6 +169,7 @@ interface ToastMessage {
 interface ActionResult {
   ok: boolean;
   error?: string;
+  inviteUrl?: string;
 }
 
 interface NexusContextValue {
@@ -92,6 +186,12 @@ interface NexusContextValue {
   activeConversationId: string;
   setActiveConversationId: (convId: string) => void;
   state: NexusAppState;
+  transactionsComplete: boolean;
+  pagination: Record<PaginatableCollection, CollectionPaginationState>;
+  loadMore: (col: PaginatableCollection) => Promise<void>;
+  pendingInvite: PendingInviteState | null;
+  acceptPendingInvitation: () => Promise<ActionResult>;
+  dismissPendingInvitation: () => Promise<void>;
   toasts: ToastMessage[];
   pushToast: (text: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
@@ -103,7 +203,10 @@ interface NexusContextValue {
   seedDemoToCloud: () => Promise<void>;
   // Shared mutators
   updateOrganization: (patch: Partial<NexusAppState['organization']>) => Promise<ActionResult>;
-  addMember: (member: Omit<OrgMember, 'organizationId' | 'createdAt' | 'updatedAt' | 'isDemo'>) => Promise<ActionResult>;
+  addMember: (
+    member: Omit<OrgMember, 'organizationId' | 'createdAt' | 'updatedAt' | 'isDemo'>,
+    expiresInDays?: number
+  ) => Promise<ActionResult>;
   revokeInvitation: (inviteId: string) => Promise<ActionResult>;
   updateMemberRole: (userId: string, role: Role) => Promise<ActionResult>;
   markAllNotificationsRead: () => Promise<void>;
@@ -176,6 +279,8 @@ function readableError(err: unknown, fallback = 'Cloud operation failed.'): stri
 export function NexusProvider({ children }: { children: React.ReactNode }) {
   const [mode, setMode] = useState<AppMode>(() => {
     if (typeof window !== 'undefined') {
+      const inviteParams = parseInvitationParams(window.location.search);
+      if (inviteParams) return 'loading';
       const params = new URLSearchParams(window.location.search);
       if (params.get('autostart') === '1' || params.get('demo') === '1') {
         return 'demo_preview';
@@ -189,6 +294,21 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
   const [activeModule, setActiveModule] = useState<ModuleId>('core');
   const [state, setState] = useState<NexusAppState>(() => createDemoState());
   const [activeConversationId, setActiveConversationId] = useState<string>(() => createDemoState().conversations[0]?.id || 'conv_general');
+  const [transactionsComplete, setTransactionsComplete] = useState(true);
+  const [pagination, setPagination] = useState<Record<PaginatableCollection, CollectionPaginationState>>(EMPTY_PAGINATION);
+  const cursorsRef = useRef<Partial<Record<PaginatableCollection, QueryDocumentSnapshot<DocumentData> | null>>>({});
+  const [pendingInvite, setPendingInvite] = useState<PendingInviteState | null>(() => {
+    const params = readPendingInviteParams();
+    if (!params) return null;
+    return {
+      orgId: params.orgId,
+      inviteId: params.inviteId,
+      invitation: null,
+      loading: false,
+      accepting: false,
+      valid: false,
+    };
+  });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const sendingRef = useRef<Set<string>>(new Set());
 
@@ -231,116 +351,206 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const loadWorkspaceForUser = useCallback(async (fbUser: User) => {
+    const { orgId, org, member } = await ensureUserWorkspace(fbUser);
+    const safeLoad = async <T,>(sub: string, label: string, maxItems = 50): Promise<T[]> => {
+      try {
+        return await loadOrgCollection<T>(orgId, sub, maxItems);
+      } catch (err) {
+        console.warn(`Could not load ${label} (${sub}):`, err);
+        return [];
+      }
+    };
+    const safeLoadPage = async <T,>(col: PaginatableCollection, label: string, pageSize = 50) => {
+      try {
+        return await loadOrgCollectionPage<T>(orgId, SUBCOLLECTION_MAP[col], pageSize);
+      } catch (err) {
+        console.warn(`Could not load ${label} (${SUBCOLLECTION_MAP[col]}):`, err);
+        return { items: [] as T[], lastDoc: null, hasMore: false };
+      }
+    };
+
+    let txComplete = true;
+    const txPromise = fetchAllOrgTransactions(orgId, 100).catch((err) => {
+      txComplete = false;
+      console.warn('Could not load complete transaction history:', err);
+      pushToast(`Transaction ledger load incomplete: ${readableError(err)}`, 'error');
+      return [] as FinancialTransaction[];
+    });
+
+    const [
+      members,
+      invitations,
+      clientsPage,
+      leadsPage,
+      services,
+      proposals,
+      projectsPage,
+      tasksPage,
+      transactions,
+      invoices,
+      profitPolicies,
+      settlements,
+      documentsPage,
+      aiMessages,
+      aiProposals,
+      engineeringRecords,
+      qaPlans,
+      qaBugs,
+      experiments,
+      learningPaths,
+      worlds,
+      conversations,
+      notifications,
+      auditLogsPage,
+    ] = await Promise.all([
+      safeLoad<OrgMember>('members', 'members', 100),
+      safeLoad<OrgInvitation>('invitations', 'invitations', 100),
+      safeLoadPage<Client>('clients', 'clients', 50),
+      safeLoadPage<Lead>('leads', 'leads', 50),
+      safeLoad<ServiceCatalogItem>('services', 'services'),
+      safeLoad<Proposal>('proposals', 'proposals'),
+      safeLoadPage<Project>('projects', 'projects', 50),
+      safeLoadPage<Task>('tasks', 'tasks', 50),
+      txPromise,
+      safeLoad<Invoice>('invoices', 'invoices', 100),
+      safeLoad<ProfitPolicy>('profitPolicies', 'profit policies'),
+      safeLoad<Settlement>('settlements', 'settlements', 100),
+      safeLoadPage<KnowledgeDocument>('documents', 'documents', 50),
+      safeLoad<AIMessageRecord>('aiConversations', 'AI history'),
+      safeLoad<AIProposal>('aiProposals', 'AI proposals'),
+      safeLoad<EngineeringRecord>('engineeringRecords', 'engineering records'),
+      safeLoad<QAPlan>('qaPlans', 'QA plans'),
+      safeLoad<QABug>('qaBugs', 'QA bugs'),
+      safeLoad<ResearchExperiment>('experiments', 'experiments'),
+      safeLoad<LearningPath>('learningPaths', 'learning paths'),
+      safeLoad<WorldSystem>('worlds', 'worlds'),
+      safeLoad<Conversation>('conversations', 'conversations'),
+      safeLoad<NotificationItem>('notifications', 'notifications'),
+      safeLoadPage<AuditLog>('auditLogs', 'audit logs', 50),
+    ]);
+
+    cursorsRef.current = {
+      clients: clientsPage.lastDoc,
+      leads: leadsPage.lastDoc,
+      projects: projectsPage.lastDoc,
+      tasks: tasksPage.lastDoc,
+      documents: documentsPage.lastDoc,
+      auditLogs: auditLogsPage.lastDoc,
+    };
+    setPagination({
+      clients: { hasMore: clientsPage.hasMore, loading: false },
+      leads: { hasMore: leadsPage.hasMore, loading: false },
+      projects: { hasMore: projectsPage.hasMore, loading: false },
+      tasks: { hasMore: tasksPage.hasMore, loading: false },
+      documents: { hasMore: documentsPage.hasMore, loading: false },
+      auditLogs: { hasMore: auditLogsPage.hasMore, loading: false },
+    });
+    setTransactionsComplete(txComplete);
+
+    const effectiveMembers = members.length > 0 ? members : [member];
+    const effectiveConvs = conversations;
+    if (effectiveConvs.length > 0) {
+      setActiveConversationId(effectiveConvs[0].id);
+    } else {
+      setActiveConversationId('');
+    }
+
+    const sortedAudits = [...auditLogsPage.items].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    // Strict isolation: never mix fake demo learningPaths or fake policies into cloud org state
+    setState({
+      organization: org,
+      members: effectiveMembers,
+      invitations,
+      clients: clientsPage.items,
+      leads: leadsPage.items,
+      services,
+      proposals,
+      projects: projectsPage.items,
+      tasks: tasksPage.items,
+      transactions,
+      invoices,
+      profitPolicies,
+      settlements,
+      documents: documentsPage.items,
+      aiMessages,
+      aiProposals,
+      engineeringRecords,
+      qaPlans,
+      qaBugs,
+      experiments,
+      datasets: createDemoState().datasets, // Static read-only NL2SQL sandbox sample datasets
+      learningPaths,
+      worlds,
+      conversations: effectiveConvs,
+      messages: [],
+      notifications,
+      auditLogs: sortedAudits,
+    });
+    setLanguageState(org.locale || 'en');
+    setMode('cloud');
+  }, [pushToast]);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setUser(fbUser);
+      const inviteParams = readPendingInviteParams();
       if (!fbUser) {
+        if (inviteParams) {
+          setPendingInvite({
+            orgId: inviteParams.orgId,
+            inviteId: inviteParams.inviteId,
+            invitation: null,
+            loading: false,
+            accepting: false,
+            valid: false,
+          });
+          setMode('signed_out');
+          return;
+        }
         setMode((prev) => (prev === 'demo_preview' ? 'demo_preview' : 'signed_out'));
         return;
       }
-      try {
-        const { orgId, org, member } = await ensureUserWorkspace(fbUser);
-        const safeLoad = async <T,>(sub: string, label: string): Promise<T[]> => {
-          try {
-            return await loadOrgCollection<T>(orgId, sub, 50);
-          } catch (err) {
-            console.warn(`Could not load ${label} (${sub}):`, err);
-            return [];
-          }
-        };
 
-        const [
-          members,
-          invitations,
-          clients,
-          leads,
-          services,
-          proposals,
-          projects,
-          tasks,
-          transactions,
-          invoices,
-          profitPolicies,
-          settlements,
-          documents,
-          aiMessages,
-          aiProposals,
-          engineeringRecords,
-          qaPlans,
-          qaBugs,
-          experiments,
-          learningPaths,
-          worlds,
-          conversations,
-          notifications,
-          auditLogs,
-        ] = await Promise.all([
-          safeLoad<OrgMember>('members', 'members'),
-          safeLoad<OrgInvitation>('invitations', 'invitations'),
-          safeLoad<Client>('clients', 'clients'),
-          safeLoad<Lead>('leads', 'leads'),
-          safeLoad<ServiceCatalogItem>('services', 'services'),
-          safeLoad<Proposal>('proposals', 'proposals'),
-          safeLoad<Project>('projects', 'projects'),
-          safeLoad<Task>('tasks', 'tasks'),
-          safeLoad<FinancialTransaction>('transactions', 'transactions'),
-          safeLoad<Invoice>('invoices', 'invoices'),
-          safeLoad<ProfitPolicy>('profitPolicies', 'profit policies'),
-          safeLoad<Settlement>('settlements', 'settlements'),
-          safeLoad<KnowledgeDocument>('knowledgeDocuments', 'documents'),
-          safeLoad<AIMessageRecord>('aiConversations', 'AI history'),
-          safeLoad<AIProposal>('aiProposals', 'AI proposals'),
-          safeLoad<EngineeringRecord>('engineeringRecords', 'engineering records'),
-          safeLoad<QAPlan>('qaPlans', 'QA plans'),
-          safeLoad<QABug>('qaBugs', 'QA bugs'),
-          safeLoad<ResearchExperiment>('experiments', 'experiments'),
-          safeLoad<LearningPath>('learningPaths', 'learning paths'),
-          safeLoad<WorldSystem>('worlds', 'worlds'),
-          safeLoad<Conversation>('conversations', 'conversations'),
-          safeLoad<NotificationItem>('notifications', 'notifications'),
-          safeLoad<AuditLog>('auditLogs', 'audit logs'),
-        ]);
-
-        const effectiveMembers = members.length > 0 ? members : [member];
-        const effectiveConvs = conversations;
-        if (effectiveConvs.length > 0) {
-          setActiveConversationId(effectiveConvs[0].id);
-        } else {
-          setActiveConversationId('');
-        }
-
-        // Strict isolation: never mix fake demo learningPaths or fake policies into cloud org state
-        setState({
-          organization: org,
-          members: effectiveMembers,
-          invitations,
-          clients,
-          leads,
-          services,
-          proposals,
-          projects,
-          tasks,
-          transactions,
-          invoices,
-          profitPolicies,
-          settlements,
-          documents,
-          aiMessages,
-          aiProposals,
-          engineeringRecords,
-          qaPlans,
-          qaBugs,
-          experiments,
-          datasets: createDemoState().datasets, // Static read-only NL2SQL sandbox sample datasets
-          learningPaths,
-          worlds,
-          conversations: effectiveConvs,
-          messages: [],
-          notifications,
-          auditLogs,
+      if (inviteParams) {
+        setMode('invite_review');
+        setPendingInvite({
+          orgId: inviteParams.orgId,
+          inviteId: inviteParams.inviteId,
+          invitation: null,
+          loading: true,
+          accepting: false,
+          valid: false,
         });
-        setLanguageState(org.locale || 'en');
-        setMode('cloud');
+        try {
+          const inv = await fetchInvitationById(inviteParams.orgId, inviteParams.inviteId);
+          const check = validateInvitationForUser(inv, fbUser.email, fbUser.emailVerified);
+          setPendingInvite({
+            orgId: inviteParams.orgId,
+            inviteId: inviteParams.inviteId,
+            invitation: inv,
+            loading: false,
+            accepting: false,
+            valid: check.valid,
+            error: check.error,
+          });
+        } catch (err) {
+          setPendingInvite({
+            orgId: inviteParams.orgId,
+            inviteId: inviteParams.inviteId,
+            invitation: null,
+            loading: false,
+            accepting: false,
+            valid: false,
+            error: readableError(err, 'Unable to retrieve this invitation. Verify you signed in with the invited Google account.'),
+          });
+        }
+        return;
+      }
+
+      try {
+        await loadWorkspaceForUser(fbUser);
       } catch (err) {
         const msg = readableError(err, 'Workspace initialization failed.');
         console.error('Failed to load workspace:', err);
@@ -349,7 +559,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return unsub;
-  }, [pushToast]);
+  }, [loadWorkspaceForUser, pushToast]);
 
   // Real-time Team Workspace conversations listener in cloud mode
   useEffect(() => {
@@ -396,6 +606,29 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
   const currentUserName = user?.displayName || currentMember?.displayName || 'Raka Pratama';
   const isDemoSession = mode === 'demo_preview';
 
+  const pushLocalAudit = useCallback(
+    (id: string, action: string, targetType: string, targetId: string, summary: string) => {
+      const entry: AuditLog = {
+        id,
+        organizationId: state.organization.id,
+        actorId: currentUid,
+        actorName: currentUserName,
+        action,
+        targetType,
+        targetId,
+        summary,
+        source: 'client_member',
+        isDemo: isDemoSession,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        auditLogs: [entry, ...prev.auditLogs.filter((a) => a.id !== id)].slice(0, 100),
+      }));
+    },
+    [state.organization.id, currentUid, currentUserName, isDemoSession]
+  );
+
   const appendAudit = useCallback(
     async (action: string, targetType: string, targetId: string, summary: string) => {
       const entry: AuditLog = {
@@ -407,6 +640,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         targetType,
         targetId,
         summary,
+        source: 'client_member',
         isDemo: isDemoSession,
         createdAt: new Date().toISOString(),
       };
@@ -415,16 +649,100 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
           await createOrgDoc(state.organization.id, 'auditLogs', entry.id, { ...entry }, false);
         } catch (err) {
           console.error('Audit log write failed:', err);
+          pushToast(`Activity log write failed for ${action}: ${readableError(err)}`, 'error');
           return;
         }
       }
       setState((prev) => ({
         ...prev,
-        auditLogs: [entry, ...prev.auditLogs].slice(0, 60),
+        auditLogs: [entry, ...prev.auditLogs].slice(0, 100),
       }));
     },
-    [state.organization.id, currentUid, currentUserName, isDemoSession, mode]
+    [state.organization.id, currentUid, currentUserName, isDemoSession, mode, pushToast]
   );
+
+  const loadMore = useCallback(
+    async (col: PaginatableCollection) => {
+      if (mode !== 'cloud') return;
+      const meta = pagination[col];
+      if (!meta.hasMore || meta.loading) return;
+      setPagination((prev) => ({ ...prev, [col]: { ...prev[col], loading: true } }));
+      try {
+        const sub = SUBCOLLECTION_MAP[col];
+        const page = await loadOrgCollectionPage<Record<string, unknown>>(
+          state.organization.id,
+          sub,
+          50,
+          cursorsRef.current[col] || null
+        );
+        cursorsRef.current[col] = page.lastDoc;
+        setState((prev) => {
+          const existingList = prev[col] as unknown as Record<string, unknown>[];
+          const merged = mergeUniqueByKey(existingList, page.items, 'id');
+          if (col === 'auditLogs') {
+            (merged as unknown as AuditLog[]).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          }
+          return { ...prev, [col]: merged };
+        });
+        setPagination((prev) => ({ ...prev, [col]: { hasMore: page.hasMore, loading: false } }));
+      } catch (err) {
+        setPagination((prev) => ({ ...prev, [col]: { ...prev[col], loading: false } }));
+        pushToast(`Failed to load more ${col}: ${readableError(err)}`, 'error');
+      }
+    },
+    [mode, pagination, state.organization.id, pushToast]
+  );
+
+  const acceptPendingInvitation = useCallback(async (): Promise<ActionResult> => {
+    if (!user || !pendingInvite) {
+      return { ok: false, error: 'No active invitation to accept.' };
+    }
+    if (!pendingInvite.valid) {
+      const error = pendingInvite.error || 'This invitation is not valid for acceptance.';
+      pushToast(error, 'error');
+      return { ok: false, error };
+    }
+    setPendingInvite((prev) => (prev ? { ...prev, accepting: true, error: undefined } : prev));
+    try {
+      const member = await acceptInvitationTx({
+        orgId: pendingInvite.orgId,
+        inviteId: pendingInvite.inviteId,
+        user: {
+          uid: user.uid,
+          email: user.email || '',
+          displayName: user.displayName || '',
+          emailVerified: user.emailVerified,
+          photoURL: user.photoURL,
+        },
+        auditId: makeId('log'),
+      });
+      clearPendingInviteStorage();
+      setPendingInvite(null);
+      await loadWorkspaceForUser(user);
+      pushToast(`Joined organization as ${member.role}.`, 'success');
+      return { ok: true };
+    } catch (err) {
+      const error = readableError(err, 'Failed to accept invitation.');
+      setPendingInvite((prev) => (prev ? { ...prev, accepting: false, error } : prev));
+      pushToast(error, 'error');
+      return { ok: false, error };
+    }
+  }, [user, pendingInvite, loadWorkspaceForUser, pushToast]);
+
+  const dismissPendingInvitation = useCallback(async (): Promise<void> => {
+    clearPendingInviteStorage();
+    setPendingInvite(null);
+    if (user) {
+      try {
+        await loadWorkspaceForUser(user);
+      } catch (err) {
+        pushToast(readableError(err, 'Could not open your default workspace.'), 'error');
+        setMode('signed_out');
+      }
+    } else {
+      setMode('signed_out');
+    }
+  }, [user, loadWorkspaceForUser, pushToast]);
 
   const can = useCallback((permission: Permission) => hasPermission(currentRole, permission), [currentRole]);
 
@@ -516,42 +834,62 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addMember = async (
-    member: Omit<OrgMember, 'organizationId' | 'createdAt' | 'updatedAt' | 'isDemo'>
+    member: Omit<OrgMember, 'organizationId' | 'createdAt' | 'updatedAt' | 'isDemo'>,
+    expiresInDays = 7
   ): Promise<ActionResult> => {
     if (!can('members:manage')) {
       const error = 'Your role cannot invite members.';
       pushToast(error, 'error');
       return { ok: false, error };
     }
-    const now = new Date().toISOString();
+    if (!isInvitableRole(member.role)) {
+      const error = `Role "${member.role}" cannot be assigned through an invitation.`;
+      pushToast(error, 'error');
+      return { ok: false, error };
+    }
+    const clampedDays = Math.min(Math.max(Math.round(expiresInDays) || 7, 1), 90);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + clampedDays * 86400_000).toISOString();
     const inviteId = makeId('inv');
+    const auditId = makeId('log');
     const invite: OrgInvitation = {
       id: inviteId,
       organizationId: state.organization.id,
       email: member.email.trim().toLowerCase(),
       displayName: member.displayName.trim(),
       jobTitle: member.jobTitle.trim() || 'Team Member',
-      role: member.role === 'owner' ? 'admin' : member.role, // Never invite a second owner
+      role: member.role,
       status: 'pending',
       invitedBy: currentUid,
+      expiresAt,
       isDemo: isDemoSession,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
     };
+    const inviteUrl =
+      typeof window !== 'undefined'
+        ? buildInvitationUrl(window.location.origin, state.organization.id, inviteId)
+        : '';
 
     if (mode === 'cloud') {
       try {
-        await createInvitationDoc(invite);
+        await createInvitationTx({
+          invite,
+          actorName: currentUserName,
+          auditId,
+        });
       } catch (err) {
         const error = readableError(err, 'Failed to create invitation.');
         pushToast(error, 'error');
         return { ok: false, error };
       }
+      pushLocalAudit(auditId, 'invitation.created', 'invitation', invite.id, `Issued invitation for ${invite.email} as ${invite.role}.`);
+    } else {
+      void appendAudit('invitation.created', 'invitation', invite.id, `Issued invitation for ${invite.email} as ${invite.role}.`);
     }
     setState((prev) => ({ ...prev, invitations: [invite, ...prev.invitations] }));
-    void appendAudit('member.invited', 'invitation', invite.id, `Invited ${invite.email} as ${invite.role}.`);
-    pushToast(`Invitation issued for ${invite.email} (${invite.role}).`, 'success');
-    return { ok: true };
+    pushToast(`Invitation created for ${invite.email}. Copy the invite link to share (email delivery not configured).`, 'success');
+    return { ok: true, inviteUrl };
   };
 
   const revokeInvitation = async (inviteId: string): Promise<ActionResult> => {
@@ -560,14 +898,25 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       pushToast(error, 'error');
       return { ok: false, error };
     }
+    const target = state.invitations.find((inv) => inv.id === inviteId);
+    const auditId = makeId('log');
     if (mode === 'cloud') {
       try {
-        await revokeInvitationDoc(state.organization.id, inviteId);
+        await revokeInvitationTx({
+          orgId: state.organization.id,
+          inviteId,
+          actorUid: currentUid,
+          actorName: currentUserName,
+          auditId,
+        });
       } catch (err) {
         const error = readableError(err, 'Failed to revoke invitation.');
         pushToast(error, 'error');
         return { ok: false, error };
       }
+      pushLocalAudit(auditId, 'invitation.revoked', 'invitation', inviteId, `Revoked pending invitation for ${target?.email || inviteId}.`);
+    } else {
+      void appendAudit('invitation.revoked', 'invitation', inviteId, `Revoked pending invitation for ${target?.email || inviteId}.`);
     }
     setState((prev) => ({
       ...prev,
@@ -575,7 +924,6 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         inv.id === inviteId ? { ...inv, status: 'revoked', updatedAt: new Date().toISOString() } : inv
       ),
     }));
-    void appendAudit('invitation.revoked', 'invitation', inviteId, 'Revoked pending invitation.');
     pushToast('Invitation revoked.', 'success');
     return { ok: true };
   };
@@ -603,15 +951,25 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
       pushToast(error, 'error');
       return { ok: false, error };
     }
-
+    const auditId = makeId('log');
     if (mode === 'cloud') {
       try {
-        await updateOrgDoc(state.organization.id, 'members', userId, { role });
+        await updateMemberRoleTx({
+          orgId: state.organization.id,
+          targetUserId: userId,
+          nextRole: role,
+          actorUid: currentUid,
+          actorName: currentUserName,
+          auditId,
+        });
       } catch (err) {
         const error = readableError(err, 'Failed to update member role.');
         pushToast(error, 'error');
         return { ok: false, error };
       }
+      pushLocalAudit(auditId, 'member.role_updated', 'member', userId, `Changed role for ${target.displayName} from ${target.role} to ${role}.`);
+    } else {
+      void appendAudit('member.role_updated', 'member', userId, `Changed role for ${target.displayName} from ${target.role} to ${role}.`);
     }
     setState((prev) => ({
       ...prev,
@@ -619,7 +977,6 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
         m.userId === userId ? { ...m, role, updatedAt: new Date().toISOString() } : m
       ),
     }));
-    void appendAudit('member.role_updated', 'member', userId, `Updated role to ${role}.`);
     pushToast('Member role updated.', 'success');
     return { ok: true };
   };
@@ -734,6 +1091,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     );
 
     if (mode === 'cloud') {
+      const auditId = makeId('log');
       try {
         const client = await convertLeadToClientTx({
           orgId: state.organization.id,
@@ -742,7 +1100,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
           actorUid: currentUid,
           actorName: currentUserName,
           existingClientId: matchByName?.id,
-          auditId: makeId('log'),
+          auditId,
         });
         const now = new Date().toISOString();
         setState((prev) => ({
@@ -752,6 +1110,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
             l.id === leadId ? { ...l, stage: 'won', convertedClientId: client.id, updatedAt: now } : l
           ),
         }));
+        pushLocalAudit(auditId, 'lead.converted', 'client', client.id, `Converted lead "${lead.title}" to client "${client.companyName}".`);
         pushToast(`Lead converted to client "${client.companyName}".`, 'success');
         return client;
       } catch (err) {
@@ -1044,6 +1403,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (mode === 'cloud') {
+      const auditId = makeId('log');
       try {
         const rev = await reverseTransactionTx({
           orgId: state.organization.id,
@@ -1051,7 +1411,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
           reason,
           actorUid: currentUid,
           actorName: currentUserName,
-          auditId: makeId('log'),
+          auditId,
         });
         setState((prev) => ({
           ...prev,
@@ -1060,6 +1420,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
             ...prev.transactions.map((t) => (t.id === txId ? { ...t, status: 'reversed' as const } : t)),
           ],
         }));
+        pushLocalAudit(auditId, 'transaction.reversed', 'transaction', txId, `Reversed ${orig.type} entry ${txId} via ${rev.id}.`);
         pushToast(`Original ${orig.type} marked reversed and offsetting entry posted.`, 'success');
         return { ok: true };
       } catch (err) {
@@ -1138,6 +1499,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (mode === 'cloud') {
+      const auditId = makeId('log');
       try {
         const { invoice, transaction } = await markInvoicePaidTx({
           orgId: state.organization.id,
@@ -1145,13 +1507,14 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
           baseCurrency: state.organization.defaultCurrency,
           actorUid: currentUid,
           actorName: currentUserName,
-          auditId: makeId('log'),
+          auditId,
         });
         setState((prev) => ({
           ...prev,
           invoices: prev.invoices.map((i) => (i.id === invoiceId ? invoice : i)),
           transactions: [transaction, ...prev.transactions],
         }));
+        pushLocalAudit(auditId, 'invoice.paid', 'invoice', invoiceId, `Marked ${inv.invoiceNumber} paid and posted income transaction ${transaction.id}.`);
         pushToast(`Invoice ${inv.invoiceNumber} marked paid & posted to ledger.`, 'success');
         return { ok: true };
       } catch (err) {
@@ -1212,69 +1575,44 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
   };
 
   const runSettlement = async (policyId: string, period: string): Promise<ActionResult> => {
-    if (!isValidPeriod(period)) {
-      return { ok: false, error: `Invalid period "${period}". Expected YYYY-MM.` };
+    if (mode === 'cloud') {
+      const error =
+        'Live final settlement execution is disabled until a trusted server-side Firebase Admin SDK environment is configured (Starter Tier lacks Admin IAM). Use the read-only period projection preview below.';
+      pushToast(error, 'error');
+      return { ok: false, error };
     }
+
     const policy = state.profitPolicies.find((p) => p.id === policyId);
     if (!policy) return { ok: false, error: 'Policy not found.' };
 
-    const deterministicId = buildDeterministicSettlementId(policyId, period);
-    const duplicate = state.settlements.find(
-      (s) => s.id === deterministicId || (s.policyId === policyId && s.period === period)
-    );
-    if (duplicate) {
-      return { ok: false, error: `Period ${period} has already been settled for this policy.` };
-    }
-
-    if (mode === 'cloud') {
-      try {
-        const settlement = await runSettlementTx({
-          orgId: state.organization.id,
-          policy,
-          period,
-          transactions: state.transactions,
-          actorUid: currentUid,
-          actorName: currentUserName,
-          auditId: makeId('log'),
-        });
-        setState((prev) => ({ ...prev, settlements: [settlement, ...prev.settlements] }));
-        pushToast(`Settlement for ${period} executed and persisted.`, 'success');
-        return { ok: true };
-      } catch (err) {
-        const error = readableError(err, 'Settlement failed.');
-        pushToast(error, 'error');
-        return { ok: false, error };
-      }
-    }
-
     try {
-      const periodTxs = filterTransactionsByPeriod(state.transactions, period);
-      const summary = computeFinancialSummary(periodTxs, state.transactions);
-      const allocations = allocateProfitLargestRemainder(summary.netProfitMinor, policy.allocations);
-      const settlement = {
-        id: deterministicId,
-        organizationId: state.organization.id,
-        policyId,
+      const settlement = buildPeriodSettlementPreview({
+        orgId: state.organization.id,
+        policy,
         period,
-        netProfitMinor: summary.netProfitMinor,
-        currency: policy.currency,
-        allocations,
-        status: 'settled' as const,
-        calculationSnapshot: {
-          ...summary,
-          transactionCount: periodTxs.length,
-          policyName: policy.name,
-        },
-        isDemo: isDemoSession,
-        createdBy: currentUid,
-        createdAt: new Date().toISOString(),
-      };
+        allTransactions: state.transactions,
+        actorUid: currentUid,
+        isDemo: true,
+      });
+      const duplicate = state.settlements.find(
+        (s) => s.id === settlement.id || (s.policyId === policyId && s.period === period)
+      );
+      if (duplicate) {
+        return { ok: false, error: `Period ${period} has already been settled for this DEMO policy.` };
+      }
       setState((prev) => ({ ...prev, settlements: [settlement, ...prev.settlements] }));
-      void appendAudit('settlement.created', 'settlement', settlement.id, `Executed BigInt settlement for period ${period}.`);
-      pushToast(`Settlement for ${period} executed (${periodTxs.length} tx).`, 'success');
+      void appendAudit(
+        'settlement.demo_calculated',
+        'settlement',
+        settlement.id,
+        `Calculated DEMO settlement preview for period ${period} (${settlement.calculationSnapshot?.transactionCount ?? 0} tx).`
+      );
+      pushToast(`DEMO settlement calculated for ${period}.`, 'success');
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: readableError(err, 'Settlement calculation error.') };
+      const error = readableError(err, 'Settlement calculation error.');
+      pushToast(error, 'error');
+      return { ok: false, error };
     }
   };
 
@@ -1322,6 +1660,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (mode === 'cloud') {
+      const auditId = makeId('log');
       try {
         const reviewedAt = await reviewAIProposalTx({
           orgId: state.organization.id,
@@ -1329,7 +1668,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
           decision,
           reviewerName: currentUserName,
           reviewerUid: currentUid,
-          auditId: makeId('log'),
+          auditId,
         });
         setState((prev) => ({
           ...prev,
@@ -1339,6 +1678,7 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
               : p
           ),
         }));
+        pushLocalAudit(auditId, `ai_proposal.${decision}`, 'aiProposal', proposalId, `${decision === 'approved' ? 'Approved' : 'Rejected'} AI proposal "${existing.title}" (no automatic execution performed).`);
         pushToast(`Proposal ${decision}. Review recorded (manual execution required).`, 'success');
         return { ok: true };
       } catch (err) {
@@ -1901,6 +2241,12 @@ export function NexusProvider({ children }: { children: React.ReactNode }) {
     activeConversationId,
     setActiveConversationId,
     state,
+    transactionsComplete,
+    pagination,
+    loadMore,
+    pendingInvite,
+    acceptPendingInvitation,
+    dismissPendingInvitation,
     toasts,
     pushToast,
     dismissToast,
